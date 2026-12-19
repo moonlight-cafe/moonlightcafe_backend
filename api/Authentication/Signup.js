@@ -61,10 +61,10 @@ class Signup {
                                 var token = await MainDB.getjwt(uid, unqkey, iss, req.headers['user-agent'], aud, exph)
 
                                 const activeMenusResp = await MainDB.getmenual("tblcafe_menu", new _MenuModel(), [{ $match: { isactive: 1 } }, { $sort: { displayorder: 1 } }]);
-			const activeMenus = activeMenusResp?.ResultData || [];
-			ResponseBody.menus = activeMenus;
-			ResponseBody.menudetails = activeMenus;
-			ResponseBody.status = 200
+                                const activeMenus = activeMenusResp?.ResultData || [];
+                                ResponseBody.menus = activeMenus;
+                                ResponseBody.menudetails = activeMenus;
+                                ResponseBody.status = 200
                                 ResponseBody.message = Config.getResponsestatuscode()['200']
                                 ResponseHeaders.token = token
                                 ResponseHeaders.iss = iss
@@ -890,7 +890,7 @@ class Signup {
                                         new _Employees(),
                                         [{ $match: { _id: uidObj } }, {
                                                 $project: {
-                                                        _id: 1, employeeid: 1, name: 1, fname: 1, lname: 1, number: 1, email: 1, role: 1, roleid: 1, twoFactorEnabled: 1, darkmodeaccess: 1, status: 1
+                                                        _id: 1, employeeid: 1, name: 1, fname: 1, lname: 1, number: 1, email: 1, role: 1, roleid: 1, twoFactorEnabled: 1, darkmodeaccess: 1, status: 1, themecolor: 1, thememode: 1,
                                                 }
                                         }]
                                 )
@@ -973,50 +973,50 @@ class Signup {
                         }
 
                         const allActiveMenusResp = await MainDB.getmenual("tblcafe_menu", new _MenuModel(), [{ $match: { isactive: 1 } }, { $sort: { displayorder: 1 } }]);
-			const allActiveMenus = allActiveMenusResp?.ResultData || [];
+                        const allActiveMenus = allActiveMenusResp?.ResultData || [];
 
-			if (!permission.length && employee?.roleid) {
-				const defaultmenus = allActiveMenus.filter(m => m.defaultpermission === 1).map((menu) => ({
-					_id: new ObjectId(),
-					roleid: employee.roleid,
-					employeeid: employee._id,
-					menu_id: menu._id,
-					menu_name: menu.name,
-					menu_alias: menu.redirecturl || menu.name,
-					view: 1,
-					insert: 1,
-					update: 1,
-					delete: 1,
-					status: 1
-				}));
-				permission = defaultmenus;
-			} else if (permission.length && allActiveMenus.length) {
-				const menuMap = {};
-				allActiveMenus.forEach(m => {
-					menuMap[m._id.toString()] = m;
-				});
-				permission = permission.map(p => {
-					const matched = p.menu_id ? menuMap[p.menu_id.toString()] : null;
-					if (matched) {
-						return {
-							...p,
-							menu_name: matched.name,
-							menu_alias: matched.redirecturl || p.menu_alias
-						};
-					}
-					return p;
-				});
-			}
+                        if (!permission.length && employee?.roleid) {
+                                const defaultmenus = allActiveMenus.filter(m => m.defaultpermission === 1).map((menu) => ({
+                                        _id: new ObjectId(),
+                                        roleid: employee.roleid,
+                                        employeeid: employee._id,
+                                        menu_id: menu._id,
+                                        menu_name: menu.name,
+                                        menu_alias: menu.redirecturl || menu.name,
+                                        view: 1,
+                                        insert: 1,
+                                        update: 1,
+                                        delete: 1,
+                                        status: 1
+                                }));
+                                permission = defaultmenus;
+                        } else if (permission.length && allActiveMenus.length) {
+                                const menuMap = {};
+                                allActiveMenus.forEach(m => {
+                                        menuMap[m._id.toString()] = m;
+                                });
+                                permission = permission.map(p => {
+                                        const matched = p.menu_id ? menuMap[p.menu_id.toString()] : null;
+                                        if (matched) {
+                                                return {
+                                                        ...p,
+                                                        menu_name: matched.name,
+                                                        menu_alias: matched.redirecturl || p.menu_alias
+                                                };
+                                        }
+                                        return p;
+                                });
+                        }
 
-			ResponseBody.status = 200;
-			ResponseBody.message = "Success";
-			ResponseBody.data = employee;
-			ResponseBody.bgimgs = bgimgs.ResultData.map(data => data.url);
-			ResponseBody.permission = permission;
-			ResponseBody.menus = allActiveMenus;
-			ResponseBody.menudata = allActiveMenus;
-			req.ResponseBody = ResponseBody;
-			next()
+                        ResponseBody.status = 200;
+                        ResponseBody.message = "Success";
+                        ResponseBody.data = employee;
+                        ResponseBody.bgimgs = bgimgs.ResultData.map(data => data.url);
+                        ResponseBody.permission = permission;
+                        ResponseBody.menus = allActiveMenus;
+                        ResponseBody.menudata = allActiveMenus;
+                        req.ResponseBody = ResponseBody;
+                        next()
                 } catch (error) {
                         console.log("🚀 ~ Signup.js:667 ~ Signup ~ LoginData ~ error>>", error);
                         req.ResponseBody = { status: 500, message: "Internal Server Error" }

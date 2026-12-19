@@ -631,9 +631,12 @@ class DB {
         return resp
     }
 
-    async getjwt(uid, unqkey, iss, useragent, aud, exph = "10h") {
+    async getjwt(uid, unqkey, iss = "moonlight", useragent = "web", aud, exph = "10h") {
 
         try {
+            if (!useragent) useragent = "web";
+            if (!iss) iss = "moonlight";
+
             if (iss && uid && unqkey && useragent) {
                 // PAYLOAD
                 var payload = {
@@ -645,10 +648,12 @@ class DB {
                 // SIGNING OPTIONS
                 var signOptions = {
                     issuer: iss,
-                    audience: aud, // Audience
                     expiresIn: exph,
                     algorithm: "RS256",
                 };
+                if (aud) {
+                    signOptions.audience = aud;
+                }
                 var token = jwt.sign(payload, privateKEY, signOptions);
 
 
@@ -672,35 +677,70 @@ class DB {
         }
     }
 
+    async deleteOldGuestTokens() {
+        try {
+            const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+            const twoHoursAgoStr = twoHoursAgo.toISOString().replace(/T/, ' ').replace(/\..+/, '');
+            const filter = {
+                uid: { $regex: /guest-/i },
+                $or: [
+                    { entry_date: { $lte: twoHoursAgo } },
+                    { entry_date: { $lte: twoHoursAgoStr } },
+                    { entry_date: { $lte: twoHoursAgo.toISOString() } },
+                    { entry_date: { $exists: false } },
+                    { entry_date: null }
+                ]
+            };
+            await this.DeleteMany("tblcafe_tokens", new _Tokenexpiry(), filter);
+            if (this.mongoose) {
+                try {
+                    await this.mongoose.collection("tblcafe_tokens").deleteMany(filter);
+                } catch (e) {}
+            }
+        } catch (cleanupErr) {
+            console.error("deleteOldGuestTokens Error:", cleanupErr);
+        }
+    }
+
     async authanticateuser(token, uid, unqkey) {
         try {
             //VALIDATE TOKEN
             var resp = await this.validatejwt(token, uid, unqkey);
             //TOKEN VALIDATED
-            if (resp.status == 200) {
+            if (resp && resp.status == 200) {
                 const errmsg = Config.errmsg;
+                const checkUid = (resp.uid || uid || "").toString();
 
-                if (uid.includes("guest-") !== false) {
+                if (checkUid && checkUid.includes("guest-") !== false) {
                     //For Guest User Without login
                     resp.status = 200;
                     resp.message = errmsg["uservalidate"];
-                } else {
-                    const ObjectId = Methods.getObjectId()
+                } else if (checkUid) {
+                    const ObjectId = Methods.getObjectId();
 
-                    const pipeline = [{ $match: { "_id": new ObjectId(uid) } }]
-                    const person = await this.getmenual('tblcafe_employees', new _Employees(), pipeline)
-                    const user = await MainDB.getmenual("tblcafe_customerdetails", new _CustomerDetails(), pipeline)
-                    //VALIDATE USERROLE ID
-                    if (person.ResultData.length > 0 || user.ResultData.length > 0) {
-                        resp.status = 200
-                        resp.message = errmsg['uservalidate']
+                    if (ObjectId && ObjectId.isValid && ObjectId.isValid(checkUid)) {
+                        const pipeline = [{ $match: { "_id": new ObjectId(checkUid) } }];
+                        const person = await this.getmenual('tblcafe_employees', new _Employees(), pipeline);
+                        const user = await MainDB.getmenual("tblcafe_customerdetails", new _CustomerDetails(), pipeline);
+                        //VALIDATE USERROLE ID
+                        if (person?.ResultData?.length > 0 || user?.ResultData?.length > 0) {
+                            resp.status = 200;
+                            resp.message = errmsg['uservalidate'];
+                        } else {
+                            resp.status = 401;
+                            resp.message = "User not found";
+                        }
+                    } else {
+                        resp.status = 401;
+                        resp.message = "Invalid user identifier";
                     }
                 }
             }
 
             return resp;
         } catch (err) {
-            console.log(err);
+            console.log("authanticateuser Error:", err);
+            return { status: 500, message: "Internal Server Error", error: err.message };
         }
     }
 
@@ -711,40 +751,102 @@ class DB {
             }
 
             // ✅ Strip out "Bearer " if present
+            token = token.toString().trim();
             if (token.startsWith("Bearer ")) {
-                token = token.split(" ")[1];
+                token = token.slice(7).trim();
             }
 
             let decoded;
+            let isExpired = false;
+
             try {
                 decoded = jwt.verify(token, publicKEY, { algorithms: ["RS256"] });
             } catch (err) {
-                console.log("❌ JWT verification failed:", err);
                 if (err.name === "TokenExpiredError") {
-                    return { status: 401, message: "Token expired" };
+                    isExpired = true;
+                    decoded = jwt.decode(token);
+                } else {
+                    console.log("❌ JWT verification failed:", err);
+                    return { status: 401, message: "Invalid token" };
                 }
-                return { status: 401, message: "Invalid token" };
             }
 
-            // 🔍 Validate required fields match
+            if (!decoded) {
+                return { status: 401, message: "Invalid token payload" };
+            }
 
+            const targetUid = uid ? uid.toString() : (decoded.uid ? decoded.uid.toString() : "");
+            const targetUnqkey = unqkey || decoded.unqkey || "";
 
-            if (!decoded || decoded.uid !== uid || decoded.unqkey !== unqkey) {
+            // 🔍 Validate required fields match if provided
+            if (uid && decoded.uid && decoded.uid.toString() !== uid.toString()) {
                 return { status: 401, message: "Token user mismatch" };
             }
-            const expipipeline = [{ $match: { unqkey: unqkey, uid: uid.toString(), isvalid: 1 } }]
+            if (unqkey && decoded.unqkey && decoded.unqkey !== unqkey) {
+                return { status: 401, message: "Token user mismatch" };
+            }
 
-            const tokenRecord = await this.getmenual("tblcafe_tokens", new _Tokenexpiry(), expipipeline);
+            // Check if token exists in DB and is active
+            let tokenRecord = await this.getmenual("tblcafe_tokens", new _Tokenexpiry(), [
+                { $match: { token: token, isvalid: 1 } }
+            ]);
 
-            if (!tokenRecord.ResultData.length) {
-                return { status: 401, message: "Token invalid or revoked" };
+            // Fallback lookup by unqkey and uid if direct token match was not found
+            if (!tokenRecord?.ResultData?.length && targetUnqkey && targetUid) {
+                tokenRecord = await this.getmenual("tblcafe_tokens", new _Tokenexpiry(), [
+                    { $match: { unqkey: targetUnqkey, uid: targetUid, isvalid: 1 } }
+                ]);
+            }
+
+            if (!tokenRecord?.ResultData?.length) {
+                return { status: 401, message: isExpired ? "Token expired and not found in DB" : "Token invalid or revoked" };
+            }
+
+            const existingTokenData = tokenRecord.ResultData[0];
+
+            // 🧹 Always delete guest tokens older than 2 hours in this same request
+            await this.deleteOldGuestTokens();
+
+            if (isExpired) {
+                console.log(`🔄 Token expired for UID: ${targetUid || existingTokenData.uid}. Generating new token...`);
+
+                const newUid = existingTokenData.uid || targetUid;
+                const newUnqkey = existingTokenData.unqkey || targetUnqkey || Methods.generateuuid();
+                const newIss = existingTokenData.iss || decoded.iss || "moonlight";
+                const newUseragent = existingTokenData.useragent || decoded.useragent || "web";
+                const newAud = decoded.aud || "";
+                const newExp = existingTokenData.exp || "10h";
+
+                // Generate a new token for this request
+                const newToken = await this.getjwt(newUid, newUnqkey, newIss, newUseragent, newAud, newExp);
+
+                // Delete old expired token from DB
+                await this.DeleteMany("tblcafe_tokens", new _Tokenexpiry(), { token: token });
+                if (this.mongoose) {
+                    try {
+                        await this.mongoose.collection("tblcafe_tokens").deleteMany({ token: token });
+                    } catch (e) {}
+                }
+
+                return {
+                    status: 200,
+                    message: "Token valid",
+                    key: newToken,
+                    token: newToken,
+                    unqkey: newUnqkey,
+                    uid: newUid,
+                    renewed: true
+                };
             }
 
             return {
                 status: 200,
                 message: "Token valid",
                 key: token,
-                unqkey: decoded.unqkey,
+                token: token,
+                unqkey: decoded.unqkey || existingTokenData.unqkey,
+                uid: decoded.uid || existingTokenData.uid || uid,
+                renewed: false
             };
         } catch (err) {
             console.error("validatejwt Error:", err);

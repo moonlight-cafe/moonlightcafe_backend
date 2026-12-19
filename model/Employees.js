@@ -28,5 +28,7 @@ export default class Employees {
                 this.twoFactorTempTokenExpiry = { type: String, default: "" };
 
                 this.activeorders = { type: Array, default: [] };
+                this.themecolor = { type: String, default: "#47d9a8" };
+                this.thememode = { type: String, default: "dark" };
         }
 }

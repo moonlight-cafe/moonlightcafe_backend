@@ -9,5 +9,9 @@ export default class Category {
                 // this.url = { type: String, default: "" }
                 this.usedby = { type: mongoose.Schema.Types.ObjectId, default: null }
                 this.usedbyname = { type: String, default: "" }
+                this.usedbyemail = { type: String, default: "" }
+                this.usedbycontact = { type: String, default: "" }
+                this.usedat = { type: String, default: "" }
+                this.freedbyadmin = { type: Boolean, default: false }
         }
 }

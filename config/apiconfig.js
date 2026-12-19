@@ -134,7 +134,7 @@ export function UserAuth(options = {}) {
 
                 // ✅ Valid user → set headers
                 if (userauth?.key && userauth?.unqkey) {
-                        res.set({ key: userauth.key, unqkey: userauth.unqkey });
+                        res.set({ token: userauth.key, key: userauth.key, unqkey: userauth.unqkey, uid: userauth.uid || req.headers.uid });
 
                         if (Config.dataencryption === true) {
                                 const data = {

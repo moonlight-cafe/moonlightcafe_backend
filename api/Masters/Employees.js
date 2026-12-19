@@ -162,6 +162,40 @@ export default class Employees {
                 }
         }
 
+        async UpdateEmployeeThemeColor(req, res, next) {
+                try {
+                        let ResponseBody = {};
+
+                        const { _id, themecolor } = req.body;
+                        const chkemp = await MainDB.getmenual("tblcafe_employees", new _Employees(), [{ $match: { _id: new ObjectId(_id) } }]);
+
+                        if (!chkemp.ResultData.length) {
+                                req.ResponseBody = {
+                                        status: 404,
+                                        message: "Employee not found"
+                                };
+                                return next();
+                        }
+                        const updatedata = await MainDB.executedata('u', 'tblcafe_employees', new _Employees(), { _id: new ObjectId(_id), themecolor });
+                        ResponseBody.status = updatedata.status;
+                        ResponseBody.message =
+                                updatedata.status === 200
+                                        ? "Theme Color Updated Successfully."
+                                        : updatedata.message;
+
+                        req.ResponseBody = ResponseBody;
+                        return next();
+
+                } catch (error) {
+                        console.error("Error:", error);
+                        req.ResponseBody = {
+                                status: 500,
+                                message: Config.resstatuscode["500"]
+                        };
+                        return next();
+                }
+        }
+
         async ListEmployee(req, res, next) {
                 try {
                         var PaginationInfo = req.body.paginationinfo;
@@ -444,25 +478,24 @@ export default class Employees {
                 try {
                         let ResponseBody = {};
 
-                        const { _id, darkmodeaccess } = req.body;
+                        const { _id, darkmodeaccess, thememode } = req.body;
 
                         // 1️⃣ Basic validation
-                        if (!_id || typeof darkmodeaccess !== "number") {
+                        if (!_id) {
                                 req.ResponseBody = {
                                         status: 400,
-                                        message: "Employee ID and status are required"
+                                        message: "Employee ID is required"
                                 };
                                 return next();
                         }
 
-                        if (![0, 1].includes(darkmodeaccess)) {
+                        if (darkmodeaccess !== undefined && ![0, 1].includes(Number(darkmodeaccess))) {
                                 req.ResponseBody = {
                                         status: 400,
                                         message: "Invalid Status."
                                 };
                                 return next();
                         }
-
 
                         // 2️⃣ Check employee exists
                         const chkemp = await MainDB.getmenual("tblcafe_employees", new _Employees(), [{ $match: { _id: new ObjectId(_id) } }]);
@@ -478,8 +511,13 @@ export default class Employees {
                         // 3️⃣ Prepare update object
                         const updateData = {
                                 _id: new ObjectId(_id),
-                                darkmodeaccess: darkmodeaccess,
                         };
+                        if (darkmodeaccess !== undefined) {
+                                updateData.darkmodeaccess = Number(darkmodeaccess);
+                        }
+                        if (thememode !== undefined) {
+                                updateData.thememode = thememode.toLowerCase() === "light" ? "white" : thememode.toLowerCase();
+                        }
 
                         // 4️⃣ Update status
                         const updatedata = await MainDB.executedata('u', 'tblcafe_employees', new _Employees(), updateData);
@@ -487,7 +525,7 @@ export default class Employees {
                         ResponseBody.status = updatedata.status;
                         ResponseBody.message =
                                 updatedata.status === 200
-                                        ? "Employee status updated successfully."
+                                        ? "Theme updated successfully."
                                         : updatedata.message;
 
                         req.ResponseBody = ResponseBody;
@@ -495,6 +533,60 @@ export default class Employees {
 
                 } catch (error) {
                         console.error("Error:", error);
+                        req.ResponseBody = {
+                                status: 500,
+                                message: Config.resstatuscode["500"]
+                        };
+                        return next();
+                }
+        }
+
+        async UpdateEmployeeThemeMode(req, res, next) {
+                try {
+                        let ResponseBody = {};
+                        const { _id, thememode } = req.body;
+
+                        if (!_id || !thememode) {
+                                req.ResponseBody = {
+                                        status: 400,
+                                        message: "Employee ID and theme mode are required"
+                                };
+                                return next();
+                        }
+
+                        const normalizedMode = thememode.toLowerCase() === "light" ? "white" : thememode.toLowerCase();
+
+                        if (!["dark", "white"].includes(normalizedMode)) {
+                                req.ResponseBody = {
+                                        status: 400,
+                                        message: "Invalid Theme Mode. Allowed: dark or white"
+                                };
+                                return next();
+                        }
+
+                        const chkemp = await MainDB.getmenual("tblcafe_employees", new _Employees(), [{ $match: { _id: new ObjectId(_id) } }]);
+
+                        if (!chkemp.ResultData.length) {
+                                req.ResponseBody = {
+                                        status: 404,
+                                        message: "Employee not found"
+                                };
+                                return next();
+                        }
+
+                        const updatedata = await MainDB.executedata('u', 'tblcafe_employees', new _Employees(), { _id: new ObjectId(_id), thememode: normalizedMode });
+
+                        ResponseBody.status = updatedata.status;
+                        ResponseBody.message =
+                                updatedata.status === 200
+                                        ? "Theme mode updated successfully."
+                                        : updatedata.message;
+
+                        req.ResponseBody = ResponseBody;
+                        return next();
+
+                } catch (error) {
+                        console.error("UpdateEmployeeThemeMode error:", error);
                         req.ResponseBody = {
                                 status: 500,
                                 message: Config.resstatuscode["500"]

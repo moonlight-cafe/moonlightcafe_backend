@@ -7,6 +7,7 @@ import _OrderRating from "../../model/Rating.js"
 import _ShiftTime from "../../model/ShiftTime.js"
 import _ShiftAssign from "../../model/ShiftAssign.js"
 import _Employees from "../../model/Employees.js"
+import _UserCart from "../../model/UserCart.js"
 
 const ObjectId = Methods.getObjectId()
 class AddToCart {
@@ -116,6 +117,17 @@ class AddToCart {
                                 }
                         } catch (updateEmpError) {
                                 console.error("Error updating employee active orders:", updateEmpError);
+                        }
+
+                        // 5. Clear active basket in DB now that the order has been submitted
+                        try {
+                                const modelActiveCart = MainDB.createmodel("tblcafe_activecart", new _UserCart());
+                                await modelActiveCart.objModel.deleteMany({
+                                        customerid: customerid,
+                                        servicetype: servicetype
+                                });
+                        } catch (clearCartErr) {
+                                console.error("Error clearing active cart on order placement:", clearCartErr);
                         }
 
                         req.ResponseBody = {
@@ -452,8 +464,8 @@ class AddToCart {
         async ReceivePendingPayments(req, res, next) {
                 try {
                         let ResponseBody = {}
-                        const customerdetails = await MainDB.Update('tblcafe_customerdetails', new _CustomerData(), [{ _id: new ObjectId(req.body.customerid) }, { tblno: "", redirecturl: "" }])
-                        await MainDB.Update("tblcafe_tables", new _Tables(), [{ usedby: new ObjectId(req.body.customerid) }, { isavailable: 1, usedby: null, usedbyname: "" }]);
+                        const customerdetails = await MainDB.Update('tblcafe_customerdetails', new _CustomerData(), [{ _id: new ObjectId(req.body.customerid) }, { tblno: "", redirecturl: "", tableid: null }])
+                        await MainDB.Update("tblcafe_tables", new _Tables(), [{ usedby: new ObjectId(req.body.customerid) }, { isavailable: 1, usedby: null, usedbyname: "", usedbyemail: "", usedbycontact: "", usedat: "", freedbyadmin: false }]);
 
                         const verifypayment = await MainDB.Update("tblcafe_finalorders", new _FinalOrders(), [{ _id: new ObjectId(req.body._id) }, { adminstatus: req.body.status, ispaid: req.body.status == 2 ? 1 : 0 }])
 
@@ -674,6 +686,246 @@ class AddToCart {
                                 message: Config.resstatuscode['500']
                         }
                         next()
+                }
+        }
+
+        async GetActiveCart(req, res, next) {
+                try {
+                        if (!req.body.customerid) {
+                                req.ResponseBody = { status: 400, message: "Customer ID is required" };
+                                return next();
+                        }
+
+                        const customerid = new ObjectId(req.body.customerid);
+                        const servicetype = parseInt(req.body.servicetype) || 1;
+
+                        const modelActiveCart = MainDB.createmodel("tblcafe_activecart", new _UserCart());
+                        const activeCart = await modelActiveCart.objModel.findOne({
+                                customerid: customerid,
+                                servicetype: servicetype
+                        }).lean();
+
+                        if (activeCart) {
+                                req.ResponseBody = {
+                                        status: 200,
+                                        message: "Active cart found",
+                                        data: activeCart
+                                };
+                        } else {
+                                req.ResponseBody = {
+                                        status: 200,
+                                        message: "Active cart empty",
+                                        data: {
+                                                customerid: customerid,
+                                                servicetype: servicetype,
+                                                tableid: "",
+                                                tableno: "",
+                                                items: [],
+                                                totalamount: 0
+                                        }
+                                };
+                        }
+                        next();
+                } catch (err) {
+                        console.error("Error in GetActiveCart:", err);
+                        req.ResponseBody = {
+                                status: 500,
+                                message: Config.resstatuscode['500']
+                        };
+                        next();
+                }
+        }
+
+        async SyncActiveCart(req, res, next) {
+                try {
+                        if (!req.body.customerid) {
+                                req.ResponseBody = { status: 400, message: "Customer ID is required" };
+                                return next();
+                        }
+
+                        const customerid = new ObjectId(req.body.customerid);
+                        const servicetype = parseInt(req.body.servicetype) || 1;
+                        const rawItems = Array.isArray(req.body.items) ? req.body.items : [];
+
+                        const sanitizedItems = rawItems.map(item => ({
+                                foodid: String(item.foodid || item._id || ""),
+                                foodcode: String(item.foodcode || item.code || ""),
+                                foodname: String(item.foodname || item.name || ""),
+                                quantity: Math.max(1, parseInt(item.quantity) || 1),
+                                price: String(item.price || "0"),
+                                imageurl: String(item.imageurl || item.url || "")
+                        })).filter(item => item.foodid);
+
+                        const totalamount = sanitizedItems.reduce((sum, item) => {
+                                return sum + (Number(item.price || 0) * Number(item.quantity || 1));
+                        }, 0);
+
+                        const tableid = req.body.tableid ? String(req.body.tableid) : "";
+                        const tableno = req.body.tableno ? String(req.body.tableno) : "";
+
+                        const modelActiveCart = MainDB.createmodel("tblcafe_activecart", new _UserCart());
+                        const updatedCart = await modelActiveCart.objModel.findOneAndUpdate(
+                                { customerid: customerid, servicetype: servicetype },
+                                {
+                                        $set: {
+                                                customerid: customerid,
+                                                servicetype: servicetype,
+                                                tableid: tableid,
+                                                tableno: tableno,
+                                                items: sanitizedItems,
+                                                totalamount: totalamount,
+                                                updated_at: new Date().toISOString()
+                                        },
+                                        $setOnInsert: {
+                                                created_at: new Date().toISOString()
+                                        }
+                                },
+                                { upsert: true, new: true, runValidators: true }
+                        ).lean();
+
+                        req.ResponseBody = {
+                                status: 200,
+                                message: "Cart synced successfully",
+                                data: updatedCart
+                        };
+                        next();
+                } catch (err) {
+                        console.error("Error in SyncActiveCart:", err);
+                        req.ResponseBody = {
+                                status: 500,
+                                message: Config.resstatuscode['500']
+                        };
+                        next();
+                }
+        }
+
+        async UpdateActiveCartItemQuantity(req, res, next) {
+                try {
+                        if (!req.body.customerid || !req.body.foodid) {
+                                req.ResponseBody = { status: 400, message: "Customer ID and Food ID are required" };
+                                return next();
+                        }
+
+                        const customerid = new ObjectId(req.body.customerid);
+                        const servicetype = parseInt(req.body.servicetype) || 1;
+                        const foodid = String(req.body.foodid);
+                        const quantity = parseInt(req.body.quantity);
+
+                        const modelActiveCart = MainDB.createmodel("tblcafe_activecart", new _UserCart());
+                        let cart = await modelActiveCart.objModel.findOne({ customerid, servicetype });
+
+                        if (!cart) {
+                                req.ResponseBody = { status: 404, message: "Cart not found" };
+                                return next();
+                        }
+
+                        let items = cart.items || [];
+                        if (quantity <= 0) {
+                                items = items.filter(it => it.foodid !== foodid);
+                        } else {
+                                const target = items.find(it => it.foodid === foodid);
+                                if (target) {
+                                        target.quantity = quantity;
+                                }
+                        }
+
+                        const totalamount = items.reduce((sum, item) => {
+                                return sum + (Number(item.price || 0) * Number(item.quantity || 1));
+                        }, 0);
+
+                        cart.items = items;
+                        cart.totalamount = totalamount;
+                        cart.updated_at = new Date().toISOString();
+                        await cart.save();
+
+                        req.ResponseBody = {
+                                status: 200,
+                                message: "Quantity updated",
+                                data: cart
+                        };
+                        next();
+                } catch (err) {
+                        console.error("Error in UpdateActiveCartItemQuantity:", err);
+                        req.ResponseBody = {
+                                status: 500,
+                                message: Config.resstatuscode['500']
+                        };
+                        next();
+                }
+        }
+
+        async RemoveActiveCartItem(req, res, next) {
+                try {
+                        if (!req.body.customerid || !req.body.foodid) {
+                                req.ResponseBody = { status: 400, message: "Customer ID and Food ID are required" };
+                                return next();
+                        }
+
+                        const customerid = new ObjectId(req.body.customerid);
+                        const servicetype = parseInt(req.body.servicetype) || 1;
+                        const foodid = String(req.body.foodid);
+
+                        const modelActiveCart = MainDB.createmodel("tblcafe_activecart", new _UserCart());
+                        let cart = await modelActiveCart.objModel.findOne({ customerid, servicetype });
+
+                        if (!cart) {
+                                req.ResponseBody = { status: 200, message: "Cart already empty", data: { items: [], totalamount: 0 } };
+                                return next();
+                        }
+
+                        cart.items = (cart.items || []).filter(it => it.foodid !== foodid);
+                        cart.totalamount = cart.items.reduce((sum, item) => {
+                                return sum + (Number(item.price || 0) * Number(item.quantity || 1));
+                        }, 0);
+                        cart.updated_at = new Date().toISOString();
+                        await cart.save();
+
+                        req.ResponseBody = {
+                                status: 200,
+                                message: "Item removed from cart",
+                                data: cart
+                        };
+                        next();
+                } catch (err) {
+                        console.error("Error in RemoveActiveCartItem:", err);
+                        req.ResponseBody = {
+                                status: 500,
+                                message: Config.resstatuscode['500']
+                        };
+                        next();
+                }
+        }
+
+        async ClearActiveCart(req, res, next) {
+                try {
+                        if (!req.body.customerid) {
+                                req.ResponseBody = { status: 400, message: "Customer ID is required" };
+                                return next();
+                        }
+
+                        const customerid = new ObjectId(req.body.customerid);
+                        const servicetype = req.body.servicetype ? parseInt(req.body.servicetype) : null;
+
+                        const filter = { customerid };
+                        if (servicetype) {
+                                filter.servicetype = servicetype;
+                        }
+
+                        const modelActiveCart = MainDB.createmodel("tblcafe_activecart", new _UserCart());
+                        await modelActiveCart.objModel.deleteMany(filter);
+
+                        req.ResponseBody = {
+                                status: 200,
+                                message: "Active cart cleared successfully"
+                        };
+                        next();
+                } catch (err) {
+                        console.error("Error in ClearActiveCart:", err);
+                        req.ResponseBody = {
+                                status: 500,
+                                message: Config.resstatuscode['500']
+                        };
+                        next();
                 }
         }
 }

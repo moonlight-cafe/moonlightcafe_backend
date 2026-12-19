@@ -2,6 +2,7 @@ import { Config, Methods, MainDB } from "../../config/Init.js"
 import _Tables from "../../model/Tables.js"
 import _TakeAway from "../../model/TakeAway.js"
 import _CustomerData from '../../model/CustomerDetails/CustomerDetails.js'
+import _FinalOrders from "../../model/FinalOrders.js"
 
 const ObjectId = Methods.getObjectId()
 class Table {
@@ -58,28 +59,121 @@ class Table {
         async BookTable(req, res, next) {
                 try {
                         let ResponseBody = {}
+                        const customerId = req.body.customerid;
+                        const tableId = req.body._id;
 
-                        const checkavailabletbl = await MainDB.getmenual("tblcafe_tables", new _Tables(), [{ $match: { _id: new ObjectId(req.body._id), isavailable: 1 } }])
-                        if (!checkavailabletbl.ResultData.length) {
-                                ResponseBody.status = 400
-                                ResponseBody.message = "Table is already Booked !"
-                                req.ResponseBody = ResponseBody
-                                return next()
+                        if (!customerId || !tableId) {
+                                req.ResponseBody = { status: 400, message: "Customer ID and Table ID are required" };
+                                return next();
                         }
-                        const busytable = await MainDB.Update("tblcafe_tables", new _Tables(), [{ _id: new ObjectId(req.body._id) }, { isavailable: 0, usedby: new ObjectId(req.body.customerid), usedbyname: req.body.customername }])
 
-                        await MainDB.Update('tblcafe_customerdetails', new _CustomerData(), [{ _id: new ObjectId(req.body.customerid) }, { tblno: req.body.tableno }])
-                        ResponseBody.status = busytable.status
-                        ResponseBody.message = busytable.message
-                        req.ResponseBody = ResponseBody
-                        next()
+                        // 1. Check if customer has any unpaid previous dine-in orders
+                        const pendingOrders = await MainDB.getmenual(
+                                "tblcafe_finalorders",
+                                new _FinalOrders(),
+                                [{ $match: { customerid: new ObjectId(customerId), servicetype: 1, ispaid: 0 } }, { $sort: { _id: -1 } }, { $limit: 1 }]
+                        );
+
+                        if (pendingOrders.ResultData.length > 0) {
+                                const pending = pendingOrders.ResultData[0];
+                                req.ResponseBody = {
+                                        status: 402,
+                                        message: `You have an unpaid order (${pending.orderno}) on Table ${pending.tableno}. Please complete your payment before selecting a table.`,
+                                        pendingPayment: true,
+                                        order: {
+                                                _id: pending._id,
+                                                orderno: pending.orderno,
+                                                tableno: pending.tableno,
+                                                totalamount: pending.totalamount
+                                        }
+                                };
+                                return next();
+                        }
+
+                        // 2. Check if customer already has an active table occupied
+                        const existingTable = await MainDB.getmenual(
+                                "tblcafe_tables",
+                                new _Tables(),
+                                [{ $match: { usedby: new ObjectId(customerId), isavailable: 0 } }]
+                        );
+
+                        if (existingTable.ResultData.length > 0) {
+                                const currentTbl = existingTable.ResultData[0];
+                                if (currentTbl._id.toString() === tableId.toString()) {
+                                        // Already booked this exact table
+                                        req.ResponseBody = {
+                                                status: 200,
+                                                message: `You are already seated at Table ${currentTbl.number}`,
+                                                data: currentTbl
+                                        };
+                                        return next();
+                                } else {
+                                        // Trying to book a second different table!
+                                        req.ResponseBody = {
+                                                status: 400,
+                                                message: `You are already seated at Table ${currentTbl.number}. You cannot select multiple tables.`,
+                                                hasActiveTable: true,
+                                                table: currentTbl
+                                        };
+                                        return next();
+                                }
+                        }
+
+                        // 3. Check if requested table is available
+                        const checkavailabletbl = await MainDB.getmenual(
+                                "tblcafe_tables",
+                                new _Tables(),
+                                [{ $match: { _id: new ObjectId(tableId), isavailable: 1 } }]
+                        );
+
+                        if (!checkavailabletbl.ResultData.length) {
+                                ResponseBody.status = 400;
+                                ResponseBody.message = "Table is already Booked !";
+                                req.ResponseBody = ResponseBody;
+                                return next();
+                        }
+
+                        // 4. Fetch customer basic details
+                        const custData = await MainDB.getmenual(
+                                'tblcafe_customerdetails',
+                                new _CustomerData(),
+                                [{ $match: { _id: new ObjectId(customerId) } }]
+                        );
+                        const customer = custData.ResultData[0] || {};
+                        const customerName = req.body.customername || customer.name || "";
+                        const customerEmail = req.body.customeremail || customer.email || "";
+                        const customerContact = req.body.customercontact || customer.contact || "";
+
+                        const tableUpdate = {
+                                isavailable: 0,
+                                usedby: new ObjectId(customerId),
+                                usedbyname: customerName,
+                                usedbyemail: customerEmail,
+                                usedbycontact: customerContact,
+                                usedat: Methods.getdatetimeisostr(),
+                                freedbyadmin: false
+                        };
+
+                        const busytable = await MainDB.Update("tblcafe_tables", new _Tables(), [{ _id: new ObjectId(tableId) }, tableUpdate]);
+
+                        await MainDB.Update(
+                                'tblcafe_customerdetails',
+                                new _CustomerData(),
+                                [{ _id: new ObjectId(customerId) }, { tblno: req.body.tableno, tableid: new ObjectId(tableId) }]
+                        );
+
+                        ResponseBody.status = busytable.status;
+                        ResponseBody.message = busytable.status === 200 ? "Table Booked Successfully" : busytable.message;
+                        ResponseBody.data = { _id: tableId, tableno: req.body.tableno };
+                        req.ResponseBody = ResponseBody;
+                        next();
                 } catch (error) {
-                        console.error("Error: ", err);
+                        console.error("BookTable Error: ", error);
                         req.ResponseBody = {
                                 status: 500,
                                 message: Config.resstatuscode['500']
-                        }
-                        next()
+                        };
+                        next();
                 }
         }
 
@@ -227,6 +321,189 @@ class Table {
                         next()
                 }
         }
+        async CheckCustomerTableSession(req, res, next) {
+                try {
+                        const customerid = req.body.customerid || req.body._id;
+                        if (!customerid) {
+                                req.ResponseBody = { status: 400, message: "Customer ID is required" };
+                                return next();
+                        }
+
+                        // 1. Check for unpaid previous Dine-In orders
+                        const pendingOrders = await MainDB.getmenual(
+                                "tblcafe_finalorders",
+                                new _FinalOrders(),
+                                [{ $match: { customerid: new ObjectId(customerid), servicetype: 1, ispaid: 0 } }, { $sort: { _id: -1 } }, { $limit: 1 }]
+                        );
+
+                        if (pendingOrders.ResultData.length > 0) {
+                                const pending = pendingOrders.ResultData[0];
+                                req.ResponseBody = {
+                                        status: 402,
+                                        message: `You have an unpaid order (${pending.orderno}) on Table ${pending.tableno}. Please complete your payment before selecting a table.`,
+                                        pendingPayment: true,
+                                        order: {
+                                                _id: pending._id,
+                                                orderno: pending.orderno,
+                                                tableno: pending.tableno,
+                                                totalamount: pending.totalamount,
+                                                amount: pending.amount
+                                        }
+                                };
+                                return next();
+                        }
+
+                        // 2. Check if customer is already occupying an active table
+                        const activeTable = await MainDB.getmenual(
+                                "tblcafe_tables",
+                                new _Tables(),
+                                [{ $match: { usedby: new ObjectId(customerid), isavailable: 0 } }, { $limit: 1 }]
+                        );
+
+                        if (activeTable.ResultData.length > 0) {
+                                const tbl = activeTable.ResultData[0];
+                                req.ResponseBody = {
+                                        status: 200,
+                                        message: `Active table found: Table ${tbl.number}`,
+                                        hasActiveTable: true,
+                                        pendingPayment: false,
+                                        table: {
+                                                _id: tbl._id,
+                                                number: tbl.number,
+                                                usedat: tbl.usedat,
+                                                url: tbl.url || ""
+                                        }
+                                };
+                                return next();
+                        }
+
+                        // 3. No pending payment and no active table
+                        req.ResponseBody = {
+                                status: 200,
+                                message: "No active table session",
+                                hasActiveTable: false,
+                                pendingPayment: false
+                        };
+                        next();
+                } catch (err) {
+                        console.error("CheckCustomerTableSession Error: ", err);
+                        req.ResponseBody = { status: 500, message: Config.resstatuscode['500'] };
+                        next();
+                }
+        }
+
+        async AdminFreeTable(req, res, next) {
+                try {
+                        const tableId = req.body._id;
+                        if (!tableId) {
+                                req.ResponseBody = { status: 400, message: "Table ID is required" };
+                                return next();
+                        }
+
+                        const tblData = await MainDB.getmenual(
+                                "tblcafe_tables",
+                                new _Tables(),
+                                [{ $match: { _id: new ObjectId(tableId) } }]
+                        );
+
+                        if (!tblData.ResultData.length) {
+                                req.ResponseBody = { status: 404, message: "Table not found" };
+                                return next();
+                        }
+
+                        const table = tblData.ResultData[0];
+
+                        // If table was used by a customer, remove table from customer details
+                        if (table.usedby) {
+                                await MainDB.Update(
+                                        'tblcafe_customerdetails',
+                                        new _CustomerData(),
+                                        [{ _id: new ObjectId(table.usedby) }, { tblno: "", tableid: null, redirecturl: "" }]
+                                );
+                        }
+
+                        // Free the table in tblcafe_tables
+                        const updateRes = await MainDB.Update(
+                                "tblcafe_tables",
+                                new _Tables(),
+                                [
+                                        { _id: new ObjectId(tableId) },
+                                        {
+                                                isavailable: 1,
+                                                usedby: null,
+                                                usedbyname: "",
+                                                usedbyemail: "",
+                                                usedbycontact: "",
+                                                usedat: "",
+                                                freedbyadmin: true
+                                        }
+                                ]
+                        );
+
+                        req.ResponseBody = {
+                                status: 200,
+                                message: `Table ${table.number} has been freed successfully.`,
+                                data: updateRes.data
+                        };
+                        next();
+                } catch (err) {
+                        console.error("AdminFreeTable Error: ", err);
+                        req.ResponseBody = { status: 500, message: Config.resstatuscode['500'] };
+                        next();
+                }
+        }
+
+        async VerifyTableSession(req, res, next) {
+                try {
+                        const { tableid, customerid } = req.body;
+                        if (!tableid || !customerid) {
+                                req.ResponseBody = { status: 400, message: "Table ID and Customer ID are required" };
+                                return next();
+                        }
+
+                        const tblData = await MainDB.getmenual(
+                                "tblcafe_tables",
+                                new _Tables(),
+                                [{ $match: { _id: new ObjectId(tableid) } }]
+                        );
+
+                        if (!tblData.ResultData.length) {
+                                req.ResponseBody = { status: 410, message: "Table no longer exists", tableFreed: true };
+                                return next();
+                        }
+
+                        const table = tblData.ResultData[0];
+
+                        // If table is now available (1) or usedby is not this customer
+                        const isCustomerTable = table.isavailable === 0 && table.usedby && table.usedby.toString() === customerid.toString();
+
+                        if (!isCustomerTable) {
+                                req.ResponseBody = {
+                                        status: 410,
+                                        message: "Your table has been freed by the cafe management. You have been removed from this table.",
+                                        tableFreed: true
+                                };
+                                return next();
+                        }
+
+                        req.ResponseBody = {
+                                status: 200,
+                                message: "Table session active",
+                                active: true,
+                                tableFreed: false,
+                                table: {
+                                        _id: table._id,
+                                        number: table.number
+                                }
+                        };
+                        next();
+                } catch (err) {
+                        console.error("VerifyTableSession Error: ", err);
+                        req.ResponseBody = { status: 500, message: Config.resstatuscode['500'] };
+                        next();
+                }
+        }
+
 }
 
 export default Table

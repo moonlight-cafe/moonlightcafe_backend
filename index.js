@@ -30,7 +30,7 @@ app.use(cors({
         }
     },
     credentials: true,
-    exposedHeaders: ['token', 'uid', 'unqkey', 'issuer', 'code']
+    exposedHeaders: ['token', 'key', 'uid', 'unqkey', 'issuer', 'code']
 }));
 
 

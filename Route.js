@@ -83,12 +83,14 @@ router.post(Config.endpointv1 + "/employee/add", UserAuth(), ApiEmployees.AddEmp
 router.post(Config.endpointv1 + "/employee/update", UserAuth(), ApiEmployees.UpdateEmployees, sendResponse)
 router.post(Config.endpointv1 + "/employee/list", UserAuth(), ApiEmployees.ListEmployee, sendResponse)
 router.post(Config.endpointv1 + "/emp/change/forgot/password", UserAuth(), ApiEmployees.EmpChangeForgotPassword, sendResponse)
+router.post(Config.endpointv1 + "/emp/theme/update", UserAuth(), ApiEmployees.UpdateEmployeeThemeColor, sendResponse)
 
 router.post(Config.endpointv1 + "/notification/list", UserAuth(), ApiEmployees.ListNotification, sendResponse)
 router.post(Config.endpointv1 + "/notification/read", UserAuth(), ApiEmployees.ReadNotification, sendResponse)
 
 router.post(Config.endpointv1 + "/employee/toggle/status", UserAuth(), ApiEmployees.UpdateEmployeeStatus, sendResponse)
 router.post(Config.endpointv1 + "/emp/change/theme", UserAuth(), ApiEmployees.UpdateEmployeeTheme, sendResponse)
+router.post(Config.endpointv1 + "/emp/theme-mode/update", UserAuth(), ApiEmployees.UpdateEmployeeThemeMode, sendResponse)
 router.post(Config.endpointv1 + "/emp/update/profile", UserAuth(), ApiEmployees.UpdateProfile, sendResponse)
 
 /****************************************************** Admin Portal ******************************************************/
@@ -137,7 +139,16 @@ router.delete(Config.endpointv1 + "/table/remove", UserAuth(), APITables.RemoveT
 
 router.post(Config.endpointv1 + "/free/tables", UserAuth(), APITables.FreeTables, sendResponse)
 router.post(Config.endpointv1 + "/table/select", UserAuth(), APITables.BookTable, sendResponse)
+router.post(Config.endpointv1 + "/table/check-session", UserAuth(), APITables.CheckCustomerTableSession, sendResponse)
+router.post(Config.endpointv1 + "/table/admin/free", UserAuth(), APITables.AdminFreeTable, sendResponse)
+router.post(Config.endpointv1 + "/table/verify-session", UserAuth(), APITables.VerifyTableSession, sendResponse)
 router.post(Config.endpointv1 + "/takeawayurl", UserAuth(), APITables.TakeAwayURL, sendResponse)
+
+router.post(Config.endpointv1 + "/activecart/get", UserAuth(), AddToCart.GetActiveCart, sendResponse)
+router.post(Config.endpointv1 + "/activecart/sync", UserAuth(), AddToCart.SyncActiveCart, sendResponse)
+router.post(Config.endpointv1 + "/activecart/update-quantity", UserAuth(), AddToCart.UpdateActiveCartItemQuantity, sendResponse)
+router.post(Config.endpointv1 + "/activecart/remove", UserAuth(), AddToCart.RemoveActiveCartItem, sendResponse)
+router.post(Config.endpointv1 + "/activecart/clear", UserAuth(), AddToCart.ClearActiveCart, sendResponse)
 
 router.post(Config.endpointv1 + "/addtocart", UserAuth(), AddToCart.InsertAddToCart, sendResponse)
 router.post(Config.endpointv1 + "/viewcart", UserAuth(), AddToCart.ViewCart, sendResponse)
