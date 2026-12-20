@@ -111,7 +111,7 @@ class Payment {
                 const customerdetails = await MainDB.Update('tblcafe_customerdetails', new _CustomerData(), [{ _id: new ObjectId(order.customerid) }, { tblno: "", redirecturl: "", tableid: null }]);
                 
                 // 2. Free table in tblcafe_tables
-                await MainDB.Update("tblcafe_tables", new _Tables(), [{ usedby: new ObjectId(order.customerid) }, { isavailable: 1, usedby: null, usedbyname: "", usedbyemail: "", usedbycontact: "", usedat: "", freedbyadmin: false }]);
+                await MainDB.UpdateMany("tblcafe_tables", new _Tables(), [{ usedby: new ObjectId(order.customerid) }, { $set: { isavailable: 1, usedby: null, usedbyname: "", usedbyemail: "", usedbycontact: "", usedat: "", freedbyadmin: false } }]);
 
                 // 3. Generate Bill Email and PDF
                 let template = Config.emailtemplates['billing'];

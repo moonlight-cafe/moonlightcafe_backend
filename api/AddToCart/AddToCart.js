@@ -27,7 +27,7 @@ class AddToCart {
                         }
 
                         const customerid = new ObjectId(req.body.customerid);
-                        const servicetype = req.body.servicetype;
+                        const servicetype = Number(req.body.servicetype || req.body.data?.[0]?.servicetype || 1);
                         let assignemployees = [];
 
                         // 1. Check if customer already has items in tblcafe_tempcart
@@ -40,61 +40,108 @@ class AddToCart {
                                 // 2. Reuse existing employees
                                 assignemployees = existingCart.ResultData[0].assignemployees;
                         } else {
-                                // 3. Assign new employees if none exist
+                                // 3. Assign Chef/Chief and Waiter (prefer active shift assignments for today in IST, then fallback to least-busy active staff)
                                 try {
-                                        const currentDate = new Date();
-                                        const currentMinutes = currentDate.getHours() * 60 + currentDate.getMinutes();
-                                        const todayDateStr = [currentDate.getFullYear(), String(currentDate.getMonth() + 1).padStart(2, '0'), String(currentDate.getDate()).padStart(2, '0')].join('-');
+                                        const toISTDateStr = (val) => {
+                                                if (!val) return "";
+                                                if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+                                                        return val.trim();
+                                                }
+                                                const d = val instanceof Date ? val : new Date(val);
+                                                if (Number.isNaN(d.getTime())) return "";
+                                                const parts = new Intl.DateTimeFormat("en-GB", {
+                                                        timeZone: "Asia/Kolkata",
+                                                        year: "numeric",
+                                                        month: "2-digit",
+                                                        day: "2-digit"
+                                                }).formatToParts(d);
+                                                const get = (t) => parts.find((p) => p.type === t)?.value || "";
+                                                return `${get("year")}-${get("month")}-${get("day")}`;
+                                        };
+
+                                        const now = new Date();
+                                        const nowParts = new Intl.DateTimeFormat("en-GB", {
+                                                timeZone: "Asia/Kolkata",
+                                                year: "numeric",
+                                                month: "2-digit",
+                                                day: "2-digit",
+                                                hour: "2-digit",
+                                                minute: "2-digit",
+                                                hour12: false
+                                        }).formatToParts(now);
+                                        const getPart = (t) => nowParts.find((p) => p.type === t)?.value || "";
+                                        const todayIST = `${getPart("year")}-${getPart("month")}-${getPart("day")}`;
+                                        const currentMinutes = (parseInt(getPart("hour"), 10) % 24) * 60 + parseInt(getPart("minute"), 10);
+
+                                        const pickLeastBusy = (list, regex) => {
+                                                const matched = (list || []).filter((e) => e?.role && regex.test(e.role));
+                                                matched.sort((a, b) => (a.activeorders?.length || 0) - (b.activeorders?.length || 0));
+                                                return matched[0] || null;
+                                        };
 
                                         const allShifts = await MainDB.getmenual("tblcafe_shifttime", new _ShiftTime(), [{ $match: {} }]);
-
-                                        let activeShiftIds = [];
+                                        const activeShiftIdSet = new Set();
                                         for (let shift of (allShifts.ResultData || [])) {
-                                                const sM = parseInt((shift.startTime || "00:00").split(':')[0]) * 60 + parseInt((shift.startTime || "00:00").split(':')[1]);
-                                                const eM = parseInt((shift.endTime || "00:00").split(':')[0]) * 60 + parseInt((shift.endTime || "00:00").split(':')[1]);
-                                                if (sM <= eM) {
-                                                        if (currentMinutes >= sM && currentMinutes <= eM) activeShiftIds.push(new ObjectId(shift._id));
-                                                } else {
-                                                        if (currentMinutes >= sM || currentMinutes <= eM) activeShiftIds.push(new ObjectId(shift._id));
+                                                const [sh, sm] = (shift.startTime || "00:00").split(":").map((n) => parseInt(n, 10) || 0);
+                                                const [eh, em] = (shift.endTime || "00:00").split(":").map((n) => parseInt(n, 10) || 0);
+                                                const sM = sh * 60 + sm;
+                                                const eM = eh * 60 + em;
+                                                const inShift = sM <= eM
+                                                        ? (currentMinutes >= sM && currentMinutes <= eM)
+                                                        : (currentMinutes >= sM || currentMinutes <= eM);
+                                                if (inShift && shift._id) activeShiftIdSet.add(shift._id.toString());
+                                        }
+
+                                        let shiftEmployees = [];
+                                        if (activeShiftIdSet.size > 0) {
+                                                const allAssigns = await MainDB.getmenual("tblcafe_shiftassign", new _ShiftAssign(), [
+                                                        { $match: { status: 1 } }
+                                                ]);
+                                                const activeEmpIds = (allAssigns.ResultData || [])
+                                                        .filter((a) =>
+                                                                a?.shiftid &&
+                                                                activeShiftIdSet.has(a.shiftid.toString()) &&
+                                                                toISTDateStr(a.assigndate) === todayIST
+                                                        )
+                                                        .map((a) => new ObjectId(a.employeeid));
+
+                                                if (activeEmpIds.length > 0) {
+                                                        const shiftEmpResp = await MainDB.getmenual("tblcafe_employees", new _Employees(), [
+                                                                { $match: { _id: { $in: activeEmpIds }, status: 1 } }
+                                                        ]);
+                                                        shiftEmployees = shiftEmpResp.ResultData || [];
                                                 }
                                         }
 
-                                        if (activeShiftIds.length > 0) {
-                                                const activeAssignments = await MainDB.getmenual("tblcafe_shiftassign", new _ShiftAssign(), [{
-                                                        $match: { assigndate: todayDateStr, status: 1, shiftid: { $in: activeShiftIds } }
-                                                }]);
+                                        let chosenChef = pickLeastBusy(shiftEmployees, /\b(chef|chief)\b/i);
+                                        let chosenWaiter = pickLeastBusy(shiftEmployees, /\bwaiter\b/i);
 
-                                                const activeEmployeeIds = (activeAssignments.ResultData || []).map(a => new ObjectId(a.employeeid));
+                                        // Fallback individually to least-busy active staff if shift assignment didn't cover a role
+                                        if (!chosenChef || !chosenWaiter) {
+                                                const allActiveResp = await MainDB.getmenual("tblcafe_employees", new _Employees(), [
+                                                        { $match: { status: 1 } }
+                                                ]);
+                                                const allActive = allActiveResp.ResultData || [];
+                                                if (!chosenChef) chosenChef = pickLeastBusy(allActive, /\b(chef|chief)\b/i);
+                                                if (!chosenWaiter) chosenWaiter = pickLeastBusy(allActive, /\bwaiter\b/i);
+                                        }
 
-                                                if (activeEmployeeIds.length > 0) {
-                                                        const activeEmployees = await MainDB.getmenual("tblcafe_employees", new _Employees(), [{
-                                                                $match: { _id: { $in: activeEmployeeIds }, status: 1 }
-                                                        }]);
+                                        if (chosenChef) {
+                                                assignemployees.push({
+                                                        employeeid: new ObjectId(chosenChef._id),
+                                                        employeename: chosenChef.name,
+                                                        role: chosenChef.role,
+                                                        timestamp: new Date()
+                                                });
+                                        }
 
-                                                        let chefs = activeEmployees.ResultData.filter(e => e.role && e.role.toLowerCase() === 'chef');
-                                                        let waiters = activeEmployees.ResultData.filter(e => e.role && e.role.toLowerCase() === 'waiter');
-
-                                                        chefs.sort((a, b) => (a.activeorders?.length || 0) - (b.activeorders?.length || 0));
-                                                        waiters.sort((a, b) => (a.activeorders?.length || 0) - (b.activeorders?.length || 0));
-
-                                                        if (chefs.length > 0) {
-                                                                assignemployees.push({
-                                                                        employeeid: new ObjectId(chefs[0]._id),
-                                                                        employeename: chefs[0].name,
-                                                                        role: chefs[0].role,
-                                                                        timestamp: new Date()
-                                                                });
-                                                        }
-
-                                                        if (waiters.length > 0) {
-                                                                assignemployees.push({
-                                                                        employeeid: new ObjectId(waiters[0]._id),
-                                                                        employeename: waiters[0].name,
-                                                                        role: waiters[0].role,
-                                                                        timestamp: new Date()
-                                                                });
-                                                        }
-                                                }
+                                        if (chosenWaiter) {
+                                                assignemployees.push({
+                                                        employeeid: new ObjectId(chosenWaiter._id),
+                                                        employeename: chosenWaiter.name,
+                                                        role: chosenWaiter.role,
+                                                        timestamp: new Date()
+                                                });
                                         }
                                 } catch (assignError) {
                                         console.error("Error during assignment logic:", assignError);
@@ -113,11 +160,11 @@ class AddToCart {
                         };
 
                         const insertdata = await MainDB.executedata("i", new _AddToCart(), "tblcafe_tempcart", newCart);
+                        const cartId = insertdata.data ? insertdata.data._id : new ObjectId();
 
                         // 4. Update employee active orders if a new assignment was made OR if we reuse existing ones for this specific cart item tracking
                         // (Usually we track the cart id which is new for every item in tempcart in this specific setup)
                         try {
-                                const cartId = insertdata.data ? insertdata.data._id : new ObjectId();
                                 const orderDetails = { cartid: cartId, customerid: customerid, totalamount: req.body.totalamount };
 
                                 for (let emp of assignemployees) {
@@ -141,6 +188,78 @@ class AddToCart {
                                 });
                         } catch (clearCartErr) {
                                 console.error("Error clearing active cart on order placement:", clearCartErr);
+                        }
+
+                        // 6. Send notification to assigned employees (+ admins); fallback to all active employees if none assigned
+                        try {
+                                const recipientSet = new Set(
+                                        (assignemployees || [])
+                                                .map((e) => (e?.employeeid ? e.employeeid.toString() : ""))
+                                                .filter(Boolean)
+                                );
+
+                                if (recipientSet.size === 0) {
+                                        const activeEmpsResp = await MainDB.getmenual("tblcafe_employees", new _Employees(), [
+                                                { $match: { status: 1 } },
+                                                { $project: { _id: 1 } }
+                                        ]);
+                                        (activeEmpsResp?.ResultData || []).forEach((e) => {
+                                                if (e?._id) recipientSet.add(e._id.toString());
+                                        });
+                                }
+
+                                (Config.ADMIN_USER_IDS || []).forEach((id) => {
+                                        if (id) recipientSet.add(id.toString());
+                                });
+
+                                const recipients = Array.from(recipientSet);
+                                if (recipients.length > 0) {
+                                        let customerName = req.body.customername || "";
+                                        let tableLabel = "";
+
+                                        if (!customerName) {
+                                                const custResp = await MainDB.getmenual("tblcafe_customerdetails", new _CustomerData(), [
+                                                        { $match: { _id: customerid } },
+                                                        { $project: { name: 1 } },
+                                                        { $limit: 1 }
+                                                ]);
+                                                customerName = custResp?.ResultData?.[0]?.name || "A customer";
+                                        }
+
+                                        if (Number(servicetype) === 1) {
+                                                const tblResp = await MainDB.getmenual("tblcafe_tables", new _Tables(), [
+                                                        { $match: { usedby: customerid, isavailable: 0 } },
+                                                        { $project: { number: 1 } },
+                                                        { $limit: 1 }
+                                                ]);
+                                                if (tblResp?.ResultData?.[0]?.number !== undefined) {
+                                                        tableLabel = ` (Table ${tblResp.ResultData[0].number})`;
+                                                }
+                                        }
+
+                                        const itemsList = Array.isArray(req.body.data) ? req.body.data : [];
+                                        const totalItems = itemsList.reduce((sum, item) => sum + (parseInt(item?.quantity, 10) || 1), 0);
+                                        const serviceLabel = Number(servicetype) === 1 ? "Dine-In" : "Take-Away";
+                                        const amountNum = parseFloat(req.body.totalamount || 0);
+                                        const itemsText = totalItems === 1 ? "1 item" : `${totalItems} items`;
+
+                                        MainDB.sendNotifications({
+                                                tousers: recipients,
+                                                payload: {
+                                                        title: `New ${serviceLabel} Order!`,
+                                                        body: `${customerName} placed a ${serviceLabel} order${tableLabel} • ${itemsText} • ₹${amountNum.toFixed(2)}`,
+                                                        type: "ORDER",
+                                                        typeid: cartId.toString(),
+                                                        pagename: "running-orders",
+                                                        clickaction: "/running-orders",
+                                                        notificationcolor: "#47d9a8"
+                                                }
+                                        }).catch((notifErr) => {
+                                                console.error("Error sending order placement notification:", notifErr);
+                                        });
+                                }
+                        } catch (notifyErr) {
+                                console.error("Error preparing order placement notification:", notifyErr);
                         }
 
                         req.ResponseBody = {
@@ -200,26 +319,35 @@ class AddToCart {
                                 return next()
                         }
 
-                        const newData = []
+                        const itemMap = new Map()
                         let subtotal = 0
                         data.ResultData.forEach(order => {
                                 if (Array.isArray(order.data)) {
                                         order.data.forEach(item => {
                                                 const price = parseFloat(item.price || 0)
-                                                const qty = parseInt(item.quantity || 1)
+                                                const qty = parseInt(item.quantity || 1, 10)
                                                 subtotal += price * qty
 
-                                                newData.push({
-                                                        foodid: item.foodid,
-                                                        foodcode: item.foodcode || "",
-                                                        foodname: item.foodname || "",
-                                                        quantity: qty,
-                                                        price: price,
-                                                        imageurl: item.imageurl || ""
-                                                })
+                                                const key = item.foodid
+                                                        ? `${item.foodid.toString()}_${price}`
+                                                        : `${String(item.foodname || "").trim().toLowerCase()}_${price}`
+
+                                                if (itemMap.has(key)) {
+                                                        itemMap.get(key).quantity += qty
+                                                } else {
+                                                        itemMap.set(key, {
+                                                                foodid: item.foodid,
+                                                                foodcode: item.foodcode || "",
+                                                                foodname: item.foodname || "",
+                                                                quantity: qty,
+                                                                price: price,
+                                                                imageurl: item.imageurl || ""
+                                                        })
+                                                }
                                         })
                                 }
                         })
+                        const newData = Array.from(itemMap.values())
                         const tipAmount = parseFloat(req.body.tipamount || 0)
                         let taxPercent = 0
                         let taxAmount = 0
@@ -478,7 +606,7 @@ class AddToCart {
                 try {
                         let ResponseBody = {}
                         const customerdetails = await MainDB.Update('tblcafe_customerdetails', new _CustomerData(), [{ _id: new ObjectId(req.body.customerid) }, { tblno: "", redirecturl: "", tableid: null }])
-                        await MainDB.Update("tblcafe_tables", new _Tables(), [{ usedby: new ObjectId(req.body.customerid) }, { isavailable: 1, usedby: null, usedbyname: "", usedbyemail: "", usedbycontact: "", usedat: "", freedbyadmin: false }]);
+                        await MainDB.UpdateMany("tblcafe_tables", new _Tables(), [{ usedby: new ObjectId(req.body.customerid) }, { $set: { isavailable: 1, usedby: null, usedbyname: "", usedbyemail: "", usedbycontact: "", usedat: "", freedbyadmin: false } }]);
 
                         const verifypayment = await MainDB.Update("tblcafe_finalorders", new _FinalOrders(), [{ _id: new ObjectId(req.body._id) }, { adminstatus: req.body.status, ispaid: req.body.status == 2 ? 1 : 0 }])
 
@@ -681,11 +809,37 @@ class AddToCart {
                         }
 
                         const fetchdata = await MainDB.getmenual("tblcafe_ratings", new _OrderRating(), pipeline, requiredPage, sort, false, projection)
+                        const ratingRows = fetchdata.ResultData || []
+
+                        // Enrich each rating with orderno from tblcafe_finalorders so frontend can search by orderno
+                        const orderIds = Array.from(
+                                new Set(ratingRows.map((r) => (r.orderid ? r.orderid.toString() : "")).filter(Boolean))
+                        ).map((id) => new ObjectId(id))
+
+                        const orderNoMap = {}
+                        if (orderIds.length > 0) {
+                                const { objModel: finalOrderModel } = MainDB.createmodel("tblcafe_finalorders", new _FinalOrders())
+                                const orderDocs = await finalOrderModel.find(
+                                        { _id: { $in: orderIds } },
+                                        { _id: 1, orderno: 1 }
+                                ).lean()
+                                orderDocs.forEach((doc) => {
+                                        orderNoMap[doc._id.toString()] = doc.orderno || ""
+                                })
+                        }
+
+                        const enrichedRatings = ratingRows.map((r) => {
+                                const plain = typeof r.toObject === "function" ? r.toObject() : r
+                                return {
+                                        ...plain,
+                                        orderno: plain.orderno || (plain.orderid ? orderNoMap[plain.orderid.toString()] || "" : "")
+                                }
+                        })
 
                         req.ResponseBody = {
                                 status: 200,
                                 message: Config.resstatuscode['200'],
-                                data: fetchdata.ResultData,
+                                data: enrichedRatings,
                                 currentpage: fetchdata.currentpage,
                                 nextpage: fetchdata.nextpage,
                                 totaldocs: fetchdata.totaldocs
@@ -939,6 +1093,160 @@ class AddToCart {
                                 message: Config.resstatuscode['500']
                         };
                         next();
+                }
+        }
+
+        async ListRunningOrders(req, res, next) {
+                try {
+                        const body = req.body || {};
+                        const servicetype = body.servicetype ? parseInt(body.servicetype, 10) : null;
+                        const searchtext = String(body.searchtext || "").trim().toLowerCase();
+
+                        const match = {};
+                        if (servicetype === 1 || servicetype === 2) {
+                                match.servicetype = servicetype;
+                        }
+
+                        const { objModel: tempModel } = MainDB.createmodel("tblcafe_tempcart", new _AddToCart());
+                        const rawOrders = await tempModel.find(match).sort({ _id: -1 }).lean();
+
+                        // Collect unique customer IDs to enrich customer details and active table numbers in batch
+                        const custIds = Array.from(
+                                new Set(rawOrders.map((o) => (o.customerid ? o.customerid.toString() : "")).filter(Boolean))
+                        ).map((id) => new ObjectId(id));
+
+                        const customerMap = {};
+                        const tableByCustomer = {};
+
+                        if (custIds.length > 0) {
+                                const [{ objModel: custModel }, { objModel: tblModel }] = [
+                                        MainDB.createmodel("tblcafe_customerdetails", new _CustomerData()),
+                                        MainDB.createmodel("tblcafe_tables", new _Tables())
+                                ];
+
+                                const [customers, activeTables] = await Promise.all([
+                                        custModel.find(
+                                                { _id: { $in: custIds } },
+                                                { _id: 1, name: 1, email: 1, contact: 1, tblno: 1 }
+                                        ).lean(),
+                                        tblModel.find(
+                                                { usedby: { $in: custIds }, isavailable: 0 },
+                                                { number: 1, usedby: 1, usedat: 1 }
+                                        ).lean()
+                                ]);
+
+                                customers.forEach((c) => {
+                                        customerMap[c._id.toString()] = c;
+                                });
+
+                                activeTables.forEach((t) => {
+                                        if (t.usedby) {
+                                                tableByCustomer[t.usedby.toString()] = t.number;
+                                        }
+                                });
+                        }
+
+                        const enriched = rawOrders.map((order) => {
+                                const custKey = order.customerid ? order.customerid.toString() : "";
+                                const customer = customerMap[custKey] || {};
+                                const items = Array.isArray(order.data) ? order.data : [];
+                                const totalItems = items.reduce((sum, it) => sum + (parseInt(it?.quantity, 10) || 1), 0);
+                                const assigned = Array.isArray(order.assignemployees) ? order.assignemployees : [];
+
+                                const chef = assigned.find((e) => /\b(chef|chief)\b/i.test(e?.role || "")) || null;
+                                const waiter = assigned.find((e) => /\bwaiter\b/i.test(e?.role || "")) || null;
+                                const activeTblNo = tableByCustomer[custKey] !== undefined
+                                        ? tableByCustomer[custKey]
+                                        : (customer.tblno || "");
+
+                                const createdAt =
+                                        order.createdAt ||
+                                        (order._id && typeof order._id.getTimestamp === "function"
+                                                ? order._id.getTimestamp()
+                                                : new Date());
+
+                                return {
+                                        _id: order._id,
+                                        customerid: order.customerid,
+                                        customername: customer.name || "Guest Customer",
+                                        customeremail: customer.email || "",
+                                        customercontact: customer.contact || "",
+                                        servicetype: order.servicetype || 1,
+                                        tableno: Number(order.servicetype) === 1 ? activeTblNo : "",
+                                        items: items.map((it) => ({
+                                                foodid: it.foodid,
+                                                foodcode: it.foodcode || "",
+                                                foodname: it.foodname || "Item",
+                                                quantity: parseInt(it.quantity, 10) || 1,
+                                                price: parseFloat(it.price || 0),
+                                                imageurl: it.imageurl || ""
+                                        })),
+                                        totalitems: totalItems,
+                                        totalamount: Number(order.totalamount || 0),
+                                        assignemployees: assigned,
+                                        chef: chef
+                                                ? {
+                                                          employeeid: chef.employeeid,
+                                                          name: chef.employeename || "Assigned Chef",
+                                                          role: chef.role || "Chef"
+                                                  }
+                                                : null,
+                                        waiter: waiter
+                                                ? {
+                                                          employeeid: waiter.employeeid,
+                                                          name: waiter.employeename || "Assigned Waiter",
+                                                          role: waiter.role || "Waiter"
+                                                  }
+                                                : null,
+                                        createdAt
+                                };
+                        });
+
+                        const filtered = searchtext
+                                ? enriched.filter((o) => {
+                                          if ((o.customername || "").toLowerCase().includes(searchtext)) return true;
+                                          if ((o.customercontact || "").toLowerCase().includes(searchtext)) return true;
+                                          if ((o.tableno !== "" && `table ${o.tableno}`.includes(searchtext)) || String(o.tableno) === searchtext) return true;
+                                          if ((o.chef?.name || "").toLowerCase().includes(searchtext)) return true;
+                                          if ((o.waiter?.name || "").toLowerCase().includes(searchtext)) return true;
+                                          return o.items.some((it) => (it.foodname || "").toLowerCase().includes(searchtext));
+                                  })
+                                : enriched;
+
+                        const summary = enriched.reduce(
+                                (acc, o) => {
+                                        acc.totalRunning += 1;
+                                        if (Number(o.servicetype) === 1) acc.dineInCount += 1;
+                                        else acc.takeAwayCount += 1;
+                                        acc.totalAmount += Number(o.totalamount || 0);
+                                        if (o.chef || o.waiter) acc.assignedCount += 1;
+                                        else acc.unassignedCount += 1;
+                                        return acc;
+                                },
+                                {
+                                        totalRunning: 0,
+                                        dineInCount: 0,
+                                        takeAwayCount: 0,
+                                        totalAmount: 0,
+                                        assignedCount: 0,
+                                        unassignedCount: 0
+                                }
+                        );
+
+                        req.ResponseBody = {
+                                status: 200,
+                                message: "Running orders fetched successfully",
+                                data: filtered,
+                                summary
+                        };
+                        return next();
+                } catch (err) {
+                        console.error("Error in ListRunningOrders:", err);
+                        req.ResponseBody = {
+                                status: 500,
+                                message: Config.resstatuscode['500']
+                        };
+                        return next();
                 }
         }
 }

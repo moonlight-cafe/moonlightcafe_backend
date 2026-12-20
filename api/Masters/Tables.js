@@ -249,13 +249,15 @@ class Table {
                 try {
                         let ResponseBody = {}
 
-                        let checkdata = await MainDB.getmenual('tblcafe_tables', new _Tables(), [{ $match: { number: parseInt(req.body.number), _id: { $ne: new ObjectId(req.body._id) } } }])
+                        if (req.body.number !== undefined && req.body.number !== "") {
+                                let checkdata = await MainDB.getmenual('tblcafe_tables', new _Tables(), [{ $match: { number: parseInt(req.body.number), _id: { $ne: new ObjectId(req.body._id) } } }])
 
-                        if (checkdata.ResultData.length) {
-                                ResponseBody.status = 400
-                                ResponseBody.message = "Data already Exsist"
-                                req.ResponseBody = ResponseBody
-                                return next()
+                                if (checkdata.ResultData.length) {
+                                        ResponseBody.status = 400
+                                        ResponseBody.message = "Data already Exsist"
+                                        req.ResponseBody = ResponseBody
+                                        return next()
+                                }
                         }
                         let checkid = await MainDB.getmenual('tblcafe_tables', new _Tables(), [{ $match: { _id: new ObjectId(req.body._id) } }])
 
@@ -265,6 +267,27 @@ class Table {
                                 req.ResponseBody = ResponseBody
                                 return next()
                         }
+
+                        const existingTable = checkid.ResultData[0];
+                        // Whenever a table is marked Available (isavailable = 1), clear occupant data in BOTH tables and customer details
+                        if (Number(req.body.isavailable) === 1) {
+                                req.body.isavailable = 1;
+                                req.body.usedby = null;
+                                req.body.usedbyname = "";
+                                req.body.usedbyemail = "";
+                                req.body.usedbycontact = "";
+                                req.body.usedat = "";
+                                req.body.freedbyadmin = true;
+
+                                if (existingTable.usedby) {
+                                        await MainDB.Update(
+                                                'tblcafe_customerdetails',
+                                                new _CustomerData(),
+                                                [{ _id: new ObjectId(existingTable.usedby) }, { tblno: "", tableid: null, redirecturl: "" }]
+                                        );
+                                }
+                        }
+
                         req.body.updated_at = Methods.getdatetimeisostr()
                         const updatedata = await MainDB.Update('tblcafe_tables', new _Tables(), [{ _id: new ObjectId(req.body._id) }, req.body])
                         ResponseBody.status = updatedata.status

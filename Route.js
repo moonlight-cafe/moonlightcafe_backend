@@ -159,6 +159,7 @@ router.post(Config.endpointv1 + "/dinein/billing/listing", UserAuth(), AddToCart
 router.post(Config.endpointv1 + "/dinein/billing/payment", UserAuth(), AddToCart.CustomerDineinPayment, sendResponse)
 router.post(Config.endpointv1 + "/dinein/check/admin/status", UserAuth(), AddToCart.CheckAdminPaymentReceivedStatus, sendResponse)
 router.post(Config.endpointv1 + "/list/orders", UserAuth(), AddToCart.ListPendingPayments, sendResponse)                    // For Admin Listing 
+router.post(Config.endpointv1 + "/orders/running", UserAuth(), AddToCart.ListRunningOrders, sendResponse)                 // For Admin Live Running Orders
 router.post(Config.endpointv1 + "/admin/payments/received", UserAuth(), AddToCart.ReceivePendingPayments, sendResponse)                    // For Admin Approve 
 router.post(Config.endpointv1 + "/view/previous/orders", UserAuth(), AddToCart.ViewPastOrders, sendResponse)
 
