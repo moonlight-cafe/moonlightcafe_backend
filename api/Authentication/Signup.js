@@ -916,6 +916,10 @@ class Signup {
                                                         menu_id: menu._id,
                                                         menu_name: menu.name,
                                                         menu_alias: menu.redirecturl || menu.name,
+                                                        submenu: menu.submenu || 0,
+                                                        parentmenuid: menu.parentmenuid || null,
+                                                        istab: menu.istab || 0,
+                                                        tabkey: menu.tabkey || "",
                                                         view: 1,
                                                         insert: 1,
                                                         update: 1,
@@ -983,6 +987,10 @@ class Signup {
                                         menu_id: menu._id,
                                         menu_name: menu.name,
                                         menu_alias: menu.redirecturl || menu.name,
+                                        submenu: menu.submenu || 0,
+                                        parentmenuid: menu.parentmenuid || null,
+                                        istab: menu.istab || 0,
+                                        tabkey: menu.tabkey || "",
                                         view: 1,
                                         insert: 1,
                                         update: 1,
@@ -1001,7 +1009,11 @@ class Signup {
                                                 return {
                                                         ...p,
                                                         menu_name: matched.name,
-                                                        menu_alias: matched.redirecturl || p.menu_alias
+                                                        menu_alias: matched.redirecturl || p.menu_alias,
+                                                        submenu: matched.submenu || 0,
+                                                        parentmenuid: matched.parentmenuid || null,
+                                                        istab: matched.istab || 0,
+                                                        tabkey: matched.tabkey || ""
                                                 };
                                         }
                                         return p;

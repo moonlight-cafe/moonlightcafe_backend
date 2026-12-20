@@ -74,7 +74,9 @@ export async function setReqHeaderParams(req, res, next) {
                         }
                         RecordInfo.setTimestamp(Methods.GetTimestamp());
                         RecordInfo.setIsactive(1);
-                        await MainDB.puthistory(RequestBody, req.headers, IpAddress, URL);
+                        MainDB.puthistory(RequestBody, req.headers, IpAddress, URL).catch((err) => {
+                                console.error("puthistory error:", err);
+                        });
 
                         next();
                 } else {

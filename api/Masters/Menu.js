@@ -2,8 +2,81 @@ import { Config, Methods, MainDB } from "../../config/Init.js"
 import _MenuModel from "../../model/MenuModel.js"
 import _FoodItems from "../../model/FoodItems.js"
 import _Permissions from "../../model/Permissions.js"
+import _Employees from "../../model/Employees.js"
 
 const ObjectId = Methods.getObjectId()
+
+async function validatePermissionWriteAccess(req, { roleid, employeeid, actionLabel = "update" }) {
+        const uid = req.headers?.uid
+        if (!uid) {
+                return { allowed: false, status: 401, message: "Authentication required." }
+        }
+
+        const empResp = await MainDB.getmenual("tblcafe_employees", new _Employees(), [
+                { $match: { _id: new ObjectId(uid) } },
+                { $project: { _id: 1, name: 1, role: 1, roleid: 1 } }
+        ])
+        const caller = empResp?.ResultData?.[0]
+        if (!caller) {
+                return { allowed: false, status: 403, message: "Employee account not found." }
+        }
+
+        const callerId = caller._id ? caller._id.toString() : ""
+        const callerRoleId = caller.roleid ? caller.roleid.toString() : ""
+        const targetEmpId = employeeid ? employeeid.toString() : ""
+        const targetRoleId = roleid ? roleid.toString() : ""
+
+        // 1. Block updating/clearing own individual rights
+        if (targetEmpId && callerId && targetEmpId === callerId) {
+                return {
+                        allowed: false,
+                        status: 403,
+                        message: `You cannot ${actionLabel} your own rights.`
+                }
+        }
+
+        // 2. Block updating own role's rights
+        if (!targetEmpId && targetRoleId && callerRoleId && targetRoleId === callerRoleId) {
+                return {
+                        allowed: false,
+                        status: 403,
+                        message: "You cannot update your own role's rights."
+                }
+        }
+
+        // 3. Super Admin / Owner has update right for other users/roles
+        const isSuperAdmin =
+                (Config.superadminroleid && callerRoleId === Config.superadminroleid.toString()) ||
+                /\b(owner|super\s*admin)\b/i.test(caller.role || "")
+
+        if (!isSuperAdmin) {
+                const { objModel: permModel } = MainDB.createmodel("tblcafe_permissions", new _Permissions())
+
+                // Prefer caller's individual override if any rows exist for them
+                const hasInd = await permModel.exists({ employeeid: new ObjectId(callerId) })
+                const baseFilter = hasInd
+                        ? { employeeid: new ObjectId(callerId) }
+                        : {
+                                  roleid: callerRoleId ? new ObjectId(callerRoleId) : null,
+                                  $or: [{ employeeid: null }, { employeeid: { $exists: false } }]
+                          }
+
+                const permDoc = await permModel.findOne({
+                        ...baseFilter,
+                        menu_alias: { $regex: /^\/permissions$/i }
+                }).lean()
+
+                if (!permDoc || permDoc.update !== 1) {
+                        return {
+                                allowed: false,
+                                status: 403,
+                                message: "You do not have update rights to modify permissions."
+                        }
+                }
+        }
+
+        return { allowed: true, caller }
+}
 
 export default class Menu {
         async InsertMenu(req, res, next) {
@@ -19,6 +92,9 @@ export default class Menu {
 
                                 return next()
                         }
+                        req.body.allow_insert = req.body.allow_insert === 0 || req.body.allow_insert === false ? 0 : 1
+                        req.body.allow_update = req.body.allow_update === 0 || req.body.allow_update === false ? 0 : 1
+                        req.body.allow_delete = req.body.allow_delete === 0 || req.body.allow_delete === false ? 0 : 1
                         await MainDB.executedata("i", new _MenuModel(), "tblcafe_menu", req.body);
                         req.ResponseBody = {
                                 status: 200,
@@ -92,6 +168,15 @@ export default class Menu {
                                 req.ResponseBody = ResponseBody
                                 return next()
                         }
+                        if (req.body.allow_insert !== undefined) {
+                                req.body.allow_insert = req.body.allow_insert === 0 || req.body.allow_insert === false ? 0 : 1
+                        }
+                        if (req.body.allow_update !== undefined) {
+                                req.body.allow_update = req.body.allow_update === 0 || req.body.allow_update === false ? 0 : 1
+                        }
+                        if (req.body.allow_delete !== undefined) {
+                                req.body.allow_delete = req.body.allow_delete === 0 || req.body.allow_delete === false ? 0 : 1
+                        }
                         req.body.updated_at = Methods.getdatetimeisostr()
                         const updatedata = await MainDB.Update('tblcafe_menu', new _MenuModel(), [{ _id: new ObjectId(req.body._id) }, req.body])
                         ResponseBody.status = updatedata.status
@@ -145,6 +230,19 @@ export default class Menu {
                                 return next()
                         }
 
+                        const access = await validatePermissionWriteAccess(req, {
+                                roleid,
+                                employeeid,
+                                actionLabel: "update"
+                        })
+                        if (!access.allowed) {
+                                req.ResponseBody = {
+                                        status: access.status,
+                                        message: access.message
+                                }
+                                return next()
+                        }
+
                         const deleteFilter = {
                                 roleid: new ObjectId(roleid)
                         }
@@ -155,14 +253,27 @@ export default class Menu {
                                 deleteFilter.$or = [{ employeeid: null }, { employeeid: { $exists: false } }]
                         }
 
+                        // Fetch menu capability flags so unsupported rights are never saved as 1
+                        const { objModel: menuModel } = MainDB.createmodel("tblcafe_menu", new _MenuModel())
+                        const allMenus = await menuModel.find({}, { _id: 1, allow_insert: 1, allow_update: 1, allow_delete: 1 }).lean()
+                        const menuFlagMap = {}
+                        allMenus.forEach((m) => {
+                                menuFlagMap[m._id.toString()] = m
+                        })
+
                         await MainDB.DeleteMany("tblcafe_permissions", new _Permissions(), deleteFilter)
 
                         const payloadList = rawList.map((item) => {
                                 if (!item || typeof item !== "object") return null
+                                const mFlags = item.menu_id ? menuFlagMap[item.menu_id.toString()] : null
+                                const allowInsert = mFlags ? mFlags.allow_insert !== 0 : true
+                                const allowUpdate = mFlags ? mFlags.allow_update !== 0 : true
+                                const allowDelete = mFlags ? mFlags.allow_delete !== 0 : true
+
                                 const view = item.view === 1 || item.view === true ? 1 : 0
-                                const insert = view === 1 && (item.insert === 1 || item.insert === true) ? 1 : 0
-                                const update = view === 1 && (item.update === 1 || item.update === true) ? 1 : 0
-                                const del = view === 1 && (item.delete === 1 || item.delete === true) ? 1 : 0
+                                const insert = view === 1 && allowInsert && (item.insert === 1 || item.insert === true) ? 1 : 0
+                                const update = view === 1 && allowUpdate && (item.update === 1 || item.update === true) ? 1 : 0
+                                const del = view === 1 && allowDelete && (item.delete === 1 || item.delete === true) ? 1 : 0
 
                                 return {
                                         roleid: new ObjectId(roleid),
@@ -248,10 +359,14 @@ export default class Menu {
                                                 (menu.redirecturl && permMap[menu.redirecturl.toLowerCase()]) ||
                                                 permMap[menu.name.toLowerCase()]
 
+                                const allowInsert = menu.allow_insert === 0 ? 0 : 1
+                                const allowUpdate = menu.allow_update === 0 ? 0 : 1
+                                const allowDelete = menu.allow_delete === 0 ? 0 : 1
+
                                 let view = matched ? (matched.view ? 1 : 0) : (permRecords.length === 0 && menu.defaultpermission === 1 ? 1 : 0)
-                                let insert = matched ? (matched.insert ? 1 : 0) : (permRecords.length === 0 && menu.defaultpermission === 1 ? 1 : 0)
-                                let update = matched ? (matched.update ? 1 : 0) : (permRecords.length === 0 && menu.defaultpermission === 1 ? 1 : 0)
-                                let del = matched ? (matched.delete ? 1 : 0) : (permRecords.length === 0 && menu.defaultpermission === 1 ? 1 : 0)
+                                let insert = allowInsert && (matched ? (matched.insert ? 1 : 0) : (permRecords.length === 0 && menu.defaultpermission === 1 ? 1 : 0)) ? 1 : 0
+                                let update = allowUpdate && (matched ? (matched.update ? 1 : 0) : (permRecords.length === 0 && menu.defaultpermission === 1 ? 1 : 0)) ? 1 : 0
+                                let del = allowDelete && (matched ? (matched.delete ? 1 : 0) : (permRecords.length === 0 && menu.defaultpermission === 1 ? 1 : 0)) ? 1 : 0
 
                                 if (view === 0) {
                                         insert = 0
@@ -268,6 +383,13 @@ export default class Menu {
                                         menu_alias: menu.redirecturl || menu.name,
                                         icon: menu.icon || "",
                                         displayorder: menu.displayorder || 0,
+                                        submenu: menu.submenu || 0,
+                                        parentmenuid: menu.parentmenuid || null,
+                                        istab: menu.istab || 0,
+                                        tabkey: menu.tabkey || "",
+                                        allow_insert: allowInsert,
+                                        allow_update: allowUpdate,
+                                        allow_delete: allowDelete,
                                         view: view,
                                         insert: insert,
                                         update: update,
@@ -288,6 +410,121 @@ export default class Menu {
                                 message: Config.resstatuscode['500']
                         }
                         next()
+                }
+        }
+
+        async GetPermissionOverrides(req, res, next) {
+                try {
+                        const roleid = req.body?.roleid
+                        const employeeid = req.body?.employeeid || req.body?.userid
+
+                        if (!roleid && !employeeid) {
+                                req.ResponseBody = {
+                                        status: 400,
+                                        message: "roleid or employeeid is required"
+                                }
+                                return next()
+                        }
+
+                        const { objModel: permModel } = MainDB.createmodel("tblcafe_permissions", new _Permissions())
+
+                        let overrideUsers = []
+                        if (roleid) {
+                                const empIds = await permModel.distinct("employeeid", {
+                                        roleid: new ObjectId(roleid),
+                                        employeeid: { $ne: null, $exists: true }
+                                })
+                                const validIds = (empIds || []).filter(Boolean)
+                                if (validIds.length > 0) {
+                                        const empResp = await MainDB.getmenual("tblcafe_employees", new _Employees(), [
+                                                { $match: { _id: { $in: validIds } } },
+                                                { $project: { _id: 1, name: 1, email: 1, role: 1, roleid: 1 } },
+                                                { $sort: { name: 1 } }
+                                        ])
+                                        overrideUsers = (empResp?.ResultData || []).map((e) => ({
+                                                _id: e._id,
+                                                name: e.name || e.email || "Unnamed User",
+                                                email: e.email || ""
+                                        }))
+                                }
+                        }
+
+                        let hasIndividualRights = false
+                        if (employeeid) {
+                                const checkFilter = { employeeid: new ObjectId(employeeid) }
+                                if (roleid) {
+                                        checkFilter.roleid = new ObjectId(roleid)
+                                }
+                                const existingOverride = await permModel.exists(checkFilter)
+                                hasIndividualRights = Boolean(existingOverride)
+                        }
+
+                        req.ResponseBody = {
+                                status: 200,
+                                message: "Permission overrides fetched successfully",
+                                data: {
+                                        roleid: roleid || null,
+                                        employeeid: employeeid || null,
+                                        hasIndividualRights,
+                                        overrideUsers
+                                }
+                        }
+                        return next()
+                } catch (err) {
+                        console.error("GetPermissionOverrides Error: ", err)
+                        req.ResponseBody = {
+                                status: 500,
+                                message: Config.resstatuscode['500']
+                        }
+                        return next()
+                }
+        }
+
+        async ClearIndividualPermissions(req, res, next) {
+                try {
+                        const roleid = req.body?.roleid
+                        const employeeid = req.body?.employeeid || req.body?.userid
+
+                        if (!employeeid) {
+                                req.ResponseBody = {
+                                        status: 400,
+                                        message: "employeeid is required"
+                                }
+                                return next()
+                        }
+
+                        const access = await validatePermissionWriteAccess(req, {
+                                roleid,
+                                employeeid,
+                                actionLabel: "clear"
+                        })
+                        if (!access.allowed) {
+                                req.ResponseBody = {
+                                        status: access.status,
+                                        message: access.message
+                                }
+                                return next()
+                        }
+
+                        const deleteFilter = { employeeid: new ObjectId(employeeid) }
+                        if (roleid) {
+                                deleteFilter.roleid = new ObjectId(roleid)
+                        }
+
+                        await MainDB.DeleteMany("tblcafe_permissions", new _Permissions(), deleteFilter)
+
+                        req.ResponseBody = {
+                                status: 200,
+                                message: "Individual rights cleared. User now follows role-based rights."
+                        }
+                        return next()
+                } catch (err) {
+                        console.error("ClearIndividualPermissions Error: ", err)
+                        req.ResponseBody = {
+                                status: 500,
+                                message: Config.resstatuscode['500']
+                        }
+                        return next()
                 }
         }
 }

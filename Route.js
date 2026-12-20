@@ -23,6 +23,7 @@ import _Menu from "./api/Masters/Menu.js"
 import _AboutUs from "./api/Masters/AboutUs.js"
 import _Shift from "./api/Masters/Shift.js"
 import _Payment from "./api/Payment/Payment.js"
+import _Settings from "./api/Masters/Settings.js"
 
 const Apisignup = new _Signup()
 const APICategory = new _Category()
@@ -42,6 +43,7 @@ const Menu = new _Menu()
 const APIAboutUs = new _AboutUs()
 const APIShift = new _Shift()
 const PaymentAPI = new _Payment()
+const APISettings = new _Settings()
 
 var router = express.Router()
 router.use(setReqHeaderParams)
@@ -178,6 +180,8 @@ router.delete(Config.endpointv1 + "/menu/remove", UserAuth(), Menu.RemoveMenu, s
 
 router.post(Config.endpointv1 + "/permissions/addupdate", UserAuth(), Menu.AddUpdatePermissions, sendResponse)
 router.post(Config.endpointv1 + "/permissions/list", UserAuth(), Menu.ListPermissions, sendResponse)
+router.post(Config.endpointv1 + "/permissions/overrides", UserAuth(), Menu.GetPermissionOverrides, sendResponse)
+router.post(Config.endpointv1 + "/permissions/overrides/clear", UserAuth(), Menu.ClearIndividualPermissions, sendResponse)
 
 
 router.post(Config.endpointv1 + "/send/otp", /* UserAuth(), */ APIOTP.OTPSend, sendResponse)
@@ -186,6 +190,10 @@ router.post(Config.endpointv1 + "/verify/otp", /* UserAuth(), */ APIOTP.OTPverif
 router.post(Config.endpointv1 + "/verify/otp/token", /* UserAuth(), */ APIOTP.OTPTokenverify, sendResponse)
 
 router.post(Config.endpointv1 + "/aboutus", /* UserAuth(), */ APIAboutUs.ListAboutUs, sendResponse)
+
+router.post(Config.endpointv1 + "/settings/get", UserAuth({ required: false }), APISettings.GetSettings, sendResponse)
+router.post(Config.endpointv1 + "/settings/update", UserAuth(), APISettings.UpdateSettings, sendResponse)
+router.post(Config.endpointv1 + "/settings/toggle-status", UserAuth(), APISettings.ToggleShopStatus, sendResponse)
 
 router.post(Config.endpointv1 + "/shift/time/add", UserAuth(), APIShift.AddShiftTime, sendResponse)
 router.post(Config.endpointv1 + "/shift/time/list", UserAuth(), APIShift.ListShiftTime, sendResponse)

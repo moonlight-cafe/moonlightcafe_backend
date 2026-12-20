@@ -8,17 +8,28 @@ const ObjectId = Methods.getObjectId()
 export default class Favorite {
         async AddtoFavorite(req, res, next) {
                 try {
-                        const newCart = {
-                                customerid: req.body.customerid,
-                                foodid: req.body.foodid,
-                                foodcode: req.body.foodcode
-                        };
+                        const { customerid, foodid, foodcode = "", foodname = "" } = req.body;
+                        if (!ObjectId.isValid(customerid) || !ObjectId.isValid(foodid)) {
+                                req.ResponseBody = {
+                                        status: 400,
+                                        message: "Invalid customer or food item ID."
+                                };
+                                return next();
+                        }
 
-                        const check = await MainDB.executedata("i", new _FavoriteModel(), "tblcafe_favorites", newCart);
+                        const { objModel } = MainDB.createmodel("tblcafe_favorites", new _FavoriteModel());
+                        const custObjId = new ObjectId(customerid);
+                        const foodObjId = new ObjectId(foodid);
+
+                        await objModel.updateOne(
+                                { customerid: custObjId, foodid: foodObjId },
+                                { $setOnInsert: { customerid: custObjId, foodid: foodObjId, foodcode } },
+                                { upsert: true }
+                        );
 
                         req.ResponseBody = {
-                                status: check.status,
-                                message: check.status == 200 ? `${req.body.foodname} has been added to your favorites.` : check.message
+                                status: 200,
+                                message: `${foodname} has been added to your favorites.`
                         };
                         next();
 
@@ -35,7 +46,15 @@ export default class Favorite {
         async ListFavorite(req, res, next) {
                 try {
                         const fetchdata = await MainDB.getmenual("tblcafe_favorites", new _FavoriteModel(), [{ $match: { customerid: new ObjectId(req.body.customerid) } }]);
-                        const foodids = fetchdata.ResultData.map(id => new ObjectId(id.foodid))
+                        const foodids = (fetchdata.ResultData || []).map(id => new ObjectId(id.foodid));
+                        if (foodids.length === 0) {
+                                req.ResponseBody = {
+                                        status: 200,
+                                        message: "Favorites fetched successfully",
+                                        data: []
+                                };
+                                return next();
+                        }
                         const fetchFoodItem = await MainDB.getmenual("tblcafe_fooditems", new _FoodItems(), [{ $match: { _id: { $in: foodids } } }])
                         req.ResponseBody = {
                                 status: 200,
@@ -56,11 +75,24 @@ export default class Favorite {
 
         async RemoveFavorite(req, res, next) {
                 try {
-                        const deletedata = await MainDB.Delete("tblcafe_favorites", new _FavoriteModel(), { customerid: new ObjectId(req.body.customerid), foodid: new ObjectId(req.body.foodid) });
+                        const { customerid, foodid, foodname = "" } = req.body;
+                        if (!ObjectId.isValid(customerid) || !ObjectId.isValid(foodid)) {
+                                req.ResponseBody = {
+                                        status: 400,
+                                        message: "Invalid customer or food item ID."
+                                };
+                                return next();
+                        }
+
+                        const { objModel } = MainDB.createmodel("tblcafe_favorites", new _FavoriteModel());
+                        await objModel.deleteOne({
+                                customerid: new ObjectId(customerid),
+                                foodid: new ObjectId(foodid)
+                        });
 
                         req.ResponseBody = {
-                                status: deletedata.status,
-                                message: deletedata.status == 200 ? `${req.body.foodname} has been removed from your favorites.` : deletedata.message
+                                status: 200,
+                                message: `${foodname} has been removed from your favorites.`
                         };
                         next();
 

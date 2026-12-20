@@ -43,6 +43,49 @@ class DB {
         this.DBPort = process.env.MONGODB_PORT;
         this.DBUser = process.env.MONGODB_USER;
         this.DBPass = process.env.MONGODB_PASS;
+        this._tokenCache = new Map();
+        this._userExistsCache = new Map();
+        this._authCacheTtlMs = 60 * 1000;
+        this._lastGuestTokenCleanup = 0;
+        this._guestCleanupIntervalMs = 10 * 60 * 1000;
+    }
+
+    _cacheGet(cache, key) {
+        const entry = cache.get(key);
+        if (!entry) return null;
+        if (Date.now() > entry.expiresAt) {
+            cache.delete(key);
+            return null;
+        }
+        return entry.value;
+    }
+
+    _cacheSet(cache, key, value) {
+        if (cache.size >= 5000) {
+            const firstKey = cache.keys().next().value;
+            if (firstKey !== undefined) cache.delete(firstKey);
+        }
+        cache.set(key, { value, expiresAt: Date.now() + this._authCacheTtlMs });
+    }
+
+    _ensurePerfIndexes() {
+        if (!this.mongoose) return;
+        const run = async () => {
+            try {
+                await Promise.all([
+                    this.mongoose.collection("tblcafe_tokens").createIndex({ token: 1, isvalid: 1 }, { background: true }),
+                    this.mongoose.collection("tblcafe_tokens").createIndex({ unqkey: 1, uid: 1, isvalid: 1 }, { background: true }),
+                    this.mongoose.collection("tblcafe_favorites").createIndex({ customerid: 1, foodid: 1 }, { unique: true, background: true })
+                ]);
+            } catch (e) {
+                console.error("ensurePerfIndexes warning:", e.message);
+            }
+        };
+        if (this.mongoose.readyState === 1) {
+            run();
+        } else {
+            this.mongoose.once("connected", run);
+        }
     }
 
     Connect() {
@@ -67,6 +110,7 @@ class DB {
                             readPreference: "nearest"
                         });
                         this.mongoose.set("runValidators", true);
+                        this._ensurePerfIndexes();
 
                         console.log("CONNECTION COUNT: " + _mongoose.connections.length + "  MONGODB CONNECTED TO: " + this.DBName);
                     } catch (err) {
@@ -678,8 +722,14 @@ class DB {
     }
 
     async deleteOldGuestTokens() {
+        const now = Date.now();
+        if (now - this._lastGuestTokenCleanup < this._guestCleanupIntervalMs) {
+            return;
+        }
+        this._lastGuestTokenCleanup = now;
+
         try {
-            const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+            const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000);
             const twoHoursAgoStr = twoHoursAgo.toISOString().replace(/T/, ' ').replace(/\..+/, '');
             const filter = {
                 uid: { $regex: /guest-/i },
@@ -691,11 +741,9 @@ class DB {
                     { entry_date: null }
                 ]
             };
-            await this.DeleteMany("tblcafe_tokens", new _Tokenexpiry(), filter);
-            if (this.mongoose) {
-                try {
-                    await this.mongoose.collection("tblcafe_tokens").deleteMany(filter);
-                } catch (e) {}
+            const { objModel } = this.createmodel("tblcafe_tokens", new _Tokenexpiry());
+            if (objModel) {
+                await objModel.deleteMany(filter);
             }
         } catch (cleanupErr) {
             console.error("deleteOldGuestTokens Error:", cleanupErr);
@@ -716,14 +764,26 @@ class DB {
                     resp.status = 200;
                     resp.message = errmsg["uservalidate"];
                 } else if (checkUid) {
+                    const cachedExists = this._cacheGet(this._userExistsCache, checkUid);
+                    if (cachedExists === true) {
+                        resp.status = 200;
+                        resp.message = errmsg['uservalidate'];
+                        return resp;
+                    }
+
                     const ObjectId = Methods.getObjectId();
 
                     if (ObjectId && ObjectId.isValid && ObjectId.isValid(checkUid)) {
-                        const pipeline = [{ $match: { "_id": new ObjectId(checkUid) } }];
-                        const person = await this.getmenual('tblcafe_employees', new _Employees(), pipeline);
-                        const user = await MainDB.getmenual("tblcafe_customerdetails", new _CustomerDetails(), pipeline);
+                        const objId = new ObjectId(checkUid);
+                        const empModel = this.createmodel('tblcafe_employees', new _Employees()).objModel;
+                        const custModel = this.createmodel('tblcafe_customerdetails', new _CustomerDetails()).objModel;
+                        const [person, user] = await Promise.all([
+                            empModel.findOne({ _id: objId }, { _id: 1 }).lean(),
+                            custModel.findOne({ _id: objId }, { _id: 1 }).lean()
+                        ]);
                         //VALIDATE USERROLE ID
-                        if (person?.ResultData?.length > 0 || user?.ResultData?.length > 0) {
+                        if (person || user) {
+                            this._cacheSet(this._userExistsCache, checkUid, true);
                             resp.status = 200;
                             resp.message = errmsg['uservalidate'];
                         } else {
@@ -786,28 +846,35 @@ class DB {
                 return { status: 401, message: "Token user mismatch" };
             }
 
-            // Check if token exists in DB and is active
-            let tokenRecord = await this.getmenual("tblcafe_tokens", new _Tokenexpiry(), [
-                { $match: { token: token, isvalid: 1 } }
-            ]);
+            // Fast path: check short-TTL in-memory cache for valid non-expired tokens
+            let existingTokenData = !isExpired ? this._cacheGet(this._tokenCache, token) : null;
 
-            // Fallback lookup by unqkey and uid if direct token match was not found
-            if (!tokenRecord?.ResultData?.length && targetUnqkey && targetUid) {
-                tokenRecord = await this.getmenual("tblcafe_tokens", new _Tokenexpiry(), [
-                    { $match: { unqkey: targetUnqkey, uid: targetUid, isvalid: 1 } }
-                ]);
+            if (!existingTokenData) {
+                const tokenModel = this.createmodel("tblcafe_tokens", new _Tokenexpiry()).objModel;
+                const projection = { _id: 1, uid: 1, unqkey: 1, iss: 1, useragent: 1, exp: 1 };
+
+                // Check if token exists in DB and is active (indexed lean lookup)
+                existingTokenData = await tokenModel.findOne({ token: token, isvalid: 1 }, projection).lean();
+
+                // Fallback lookup by unqkey and uid if direct token match was not found
+                if (!existingTokenData && targetUnqkey && targetUid) {
+                    existingTokenData = await tokenModel.findOne({ unqkey: targetUnqkey, uid: targetUid, isvalid: 1 }, projection).lean();
+                }
+
+                if (!existingTokenData) {
+                    return { status: 401, message: isExpired ? "Token expired and not found in DB" : "Token invalid or revoked" };
+                }
+
+                if (!isExpired) {
+                    this._cacheSet(this._tokenCache, token, existingTokenData);
+                }
             }
 
-            if (!tokenRecord?.ResultData?.length) {
-                return { status: 401, message: isExpired ? "Token expired and not found in DB" : "Token invalid or revoked" };
-            }
-
-            const existingTokenData = tokenRecord.ResultData[0];
-
-            // 🧹 Always delete guest tokens older than 2 hours in this same request
-            await this.deleteOldGuestTokens();
+            // 🧹 Throttled non-blocking cleanup of guest tokens older than 2 hours
+            this.deleteOldGuestTokens().catch(() => {});
 
             if (isExpired) {
+                this._tokenCache.delete(token);
                 console.log(`🔄 Token expired for UID: ${targetUid || existingTokenData.uid}. Generating new token...`);
 
                 const newUid = existingTokenData.uid || targetUid;
@@ -856,6 +923,9 @@ class DB {
 
     async TokenExpireforLogout(token, uid, unqkey) {
         try {
+            const cleanToken = (token || "").toString().trim().replace(/^Bearers+/i, "");
+            if (cleanToken) this._tokenCache.delete(cleanToken);
+            if (uid) this._userExistsCache.delete(uid.toString());
             const tokenRecord = await this.Update("tblcafe_tokens", new _Tokenexpiry(), [{ token: token, uid: uid, unqkey: unqkey }, { isvalid: 0 }]);
             if (tokenRecord.status == 200) {
                 return true

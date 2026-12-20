@@ -7,4 +7,8 @@ export default class Category {
                 this.foodid = { type: mongoose.Schema.Types.ObjectId, required: true }
                 this.foodcode = { type: String, default: "" }
         }
+
+        compoundIndex() {
+                return [{ customerid: 1, foodid: 1 }];
+        }
 }

@@ -1,4 +1,5 @@
 import { Config, Methods, MainDB } from "../../config/Init.js"
+import { getCurrentSettings, evaluateCafeStatus } from "../Masters/Settings.js"
 import _AddToCart from "../../model/AddToCart.js"
 import _FinalOrders from "../../model/FinalOrders.js"
 import _CustomerData from '../../model/CustomerDetails/CustomerDetails.js'
@@ -13,6 +14,18 @@ const ObjectId = Methods.getObjectId()
 class AddToCart {
         async InsertAddToCart(req, res, next) {
                 try {
+                        // Enforce cafe open status & operating hours on new orders
+                        const settings = await getCurrentSettings();
+                        const cafeStatus = evaluateCafeStatus(settings);
+                        if (!cafeStatus.isOpen) {
+                                req.ResponseBody = {
+                                        status: 403,
+                                        cafeClosed: true,
+                                        message: cafeStatus.message || "We are currently closed. Ordering is unavailable right now."
+                                };
+                                return next();
+                        }
+
                         const customerid = new ObjectId(req.body.customerid);
                         const servicetype = req.body.servicetype;
                         let assignemployees = [];

@@ -1,4 +1,5 @@
 import { Config, Methods, MainDB } from "../../config/Init.js"
+import { getCurrentSettings, evaluateCafeStatus } from "./Settings.js"
 import _Tables from "../../model/Tables.js"
 import _TakeAway from "../../model/TakeAway.js"
 import _CustomerData from '../../model/CustomerDetails/CustomerDetails.js'
@@ -86,6 +87,18 @@ class Table {
                                                 tableno: pending.tableno,
                                                 totalamount: pending.totalamount
                                         }
+                                };
+                                return next();
+                        }
+
+                        // Block new table selection when cafe is closed
+                        const settings = await getCurrentSettings();
+                        const cafeStatus = evaluateCafeStatus(settings);
+                        if (!cafeStatus.isOpen) {
+                                req.ResponseBody = {
+                                        status: 403,
+                                        cafeClosed: true,
+                                        message: cafeStatus.message || "Cafe is currently closed. Table cannot be selected right now."
                                 };
                                 return next();
                         }
@@ -271,6 +284,17 @@ class Table {
         async TakeAwayURL(req, res, next) {
                 try {
                         let ResponseBody = {}
+
+                        const settings = await getCurrentSettings();
+                        const cafeStatus = evaluateCafeStatus(settings);
+                        if (!cafeStatus.isOpen) {
+                                req.ResponseBody = {
+                                        status: 403,
+                                        cafeClosed: true,
+                                        message: cafeStatus.message || "Cafe is currently closed. Ordering is unavailable right now."
+                                };
+                                return next();
+                        }
 
                         let redirecturl;
                         let isRedirectUrlUnique = false;
